@@ -1,0 +1,223 @@
+/* Rede Fantasma - Caca-Virus (3DS): jogo original EMBUTIDO.
+   Motor proprio desenha 400x240 na tela de cima; tela de baixo
+   mostra status/comandos em pt-BR. Musica chiptune e efeitos
+   sintetizados no aparelho (sem dspfirm abre mudo, sem crash).
+   Old/New 3DS, 2DS e New 2DS XL: SystemMode 64MB, sem 3D. */
+#include <3ds.h>
+#include <citro2d.h>
+#include <citro3d.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "motor.h"
+#define PI_D 3.14159265358979323846
+
+static C3D_RenderTarget *topT, *botT;
+static C2D_TextBuf buf;
+static C3D_Tex fbTex;
+static Tex3DS_SubTexture fbSub;
+static C2D_Image fbImg;
+
+static void texto(float x, float y, float s, u32 c, const char *t) {
+  if (!buf || !t) return;
+  C2D_Text tx; C2D_TextBufClear(buf); C2D_TextParse(&tx, buf, t);
+  C2D_TextOptimize(&tx);
+  C2D_DrawText(&tx, C2D_WithColor, x, y, 0.9f, s, s, c);
+}
+/* framebuffer 400x240 -> textura 512x256 (tiles 8x8 Morton).
+   Motor empacota R<<24|G<<16|B<<8|A; em memoria little-endian
+   vira bytes A,B,G,R = formato GPU_RGBA8. Nao inverter. */
+static void subir_fb(void) {
+  uint32_t *fb = motor_fb();
+  uint32_t *dst = (uint32_t *)fbTex.data;
+  for (int y = 0; y < FB_H; y++)
+    for (int x = 0; x < FB_W; x++) {
+      int m = (x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) |
+              ((x & 4) << 2) | ((y & 4) << 3);
+      dst[((y >> 3) * 64 + (x >> 3)) * 64 + m] = fb[y * FB_W + x];
+    }
+  C3D_TexFlush(&fbTex);
+}
+
+/* ---------- audio sintetizado: 3 temas chiptune originais ---------- */
+static int g_ndsp = 0;
+static ndspWaveBuf g_musica_wb, g_som_wb[8];
+static void *g_musica_buf = NULL, *g_som_buf[8];
+static int dsp_disponivel(void) {
+  FILE *f = fopen("sdmc:/3ds/dspfirm.cdc", "rb");
+  if (!f) return 0;
+  fclose(f); return 1;
+}
+static void audio_iniciar(void) {
+  if (!dsp_disponivel() || ndspInit() != 0) return;
+  ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+  g_ndsp = 1;
+}
+/* titulo calmo, batalha agitada, chefe tenso (notas MIDI) */
+static const int TEMAS[3][32] = {
+ {64,67,71,67, 62,66,69,66, 60,64,67,64, 59,62,66,62,
+  64,67,71,74, 71,67,66,62, 60,64,69,66, 64,0,64,0},
+ {69,72,76,72, 69,72,76,79, 77,74,71,74, 76,72,69,72,
+  69,72,76,72, 81,79,76,72, 74,71,74,77, 76,0,76,0},
+ {57,57,60,57, 56,56,59,56, 57,57,60,63, 62,60,59,56,
+  57,57,60,57, 65,63,60,59, 56,59,62,65, 64,0,57,0}};
+static void tocar_musica(int faixa) {
+  if (!g_ndsp || faixa < 0 || faixa > 2) return;
+  int amostras = 22050 * 8;
+  int16_t *pcm = linearAlloc(amostras * 2);
+  if (!pcm) return;
+  float freq_nota[32], freq_baixo[32];
+  for (int p = 0; p < 32; p++) {
+    int nota = TEMAS[faixa][p];
+    int baixo = TEMAS[faixa][p & ~3] - 12;
+    freq_nota[p] = nota ? (float)(440.0 * pow(2.0, (nota - 69) / 12.0)) : 0;
+    freq_baixo[p] = baixo > 20 ? (float)(440.0 * pow(2.0, (baixo - 69) / 12.0)) : 0;
+  }
+  for (int s = 0; s < amostras; s++) {
+    float t = s / 22050.0f;
+    int passo = (int)(t * 4) % 32;
+    float v = 0;
+    if (freq_nota[passo] > 0) {
+      float env = 1.0f - fmodf(t * 4, 1.0f) * 0.55f;
+      float onda = sinf(2 * (float)PI_D * freq_nota[passo] * t) >= 0 ? 1.0f : -1.0f;
+      v += onda * 0.14f * env; /* onda quadrada = clima chiptune */
+      v += sinf(2 * (float)PI_D * freq_nota[passo] * 2 * t) * 0.10f * env;
+    }
+    if (freq_baixo[passo] > 0)
+      v += sinf(2 * (float)PI_D * freq_baixo[passo] * t) * 0.22f;
+    if (v > 0.9f) v = 0.9f;
+    if (v < -0.9f) v = -0.9f;
+    pcm[s] = (int16_t)(v * 32767);
+  }
+  ndspChnReset(0);
+  if (g_musica_buf) linearFree(g_musica_buf);
+  g_musica_buf = pcm;
+  float mix[12] = {0.7f, 0.7f};
+  ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
+  ndspChnSetRate(0, 22050.0f);
+  ndspChnSetFormat(0, NDSP_FORMAT_MONO_PCM16);
+  ndspChnSetMix(0, mix);
+  DSP_FlushDataCache(pcm, amostras * 2);
+  memset(&g_musica_wb, 0, sizeof g_musica_wb);
+  g_musica_wb.data_vaddr = pcm;
+  g_musica_wb.nsamples = amostras;
+  g_musica_wb.looping = true;
+  ndspChnWaveBufAdd(0, &g_musica_wb);
+}
+static void tocar_som(int id) {
+  if (!g_ndsp || id < 0) return;
+  static const double FREQ[] = {660, 990, 440, 220, 180, 1320, 880, 1560, 140, 520};
+  double f0 = FREQ[id % 10];
+  int amostras = 22050 / 5;
+  int16_t *pcm = linearAlloc(amostras * 2);
+  if (!pcm) return;
+  for (int s = 0; s < amostras; s++) {
+    double t = s / 22050.0;
+    double f = f0 * (id == 1 || id == 5 || id == 7 ? 1.0 + t * 2.0
+                                                    : 1.0 - t * 0.9);
+    double env = 1.0 - t * 5;
+    if (env < 0) env = 0;
+    double v = sinf((float)(2 * PI_D * f * t)) * 0.45 * env;
+    pcm[s] = (int16_t)(v * 32767);
+  }
+  static int canal = 1;
+  canal = 1 + (canal % 7);
+  ndspChnReset(canal);
+  if (g_som_buf[canal]) linearFree(g_som_buf[canal]);
+  g_som_buf[canal] = pcm;
+  float mix[12] = {0.8f, 0.8f};
+  ndspChnSetInterp(canal, NDSP_INTERP_LINEAR);
+  ndspChnSetRate(canal, 22050.0f);
+  ndspChnSetFormat(canal, NDSP_FORMAT_MONO_PCM16);
+  ndspChnSetMix(canal, mix);
+  DSP_FlushDataCache(pcm, amostras * 2);
+  memset(&g_som_wb[canal], 0, sizeof g_som_wb[canal]);
+  g_som_wb[canal].data_vaddr = pcm;
+  g_som_wb[canal].nsamples = amostras;
+  g_som_wb[canal].looping = false;
+  ndspChnWaveBufAdd(canal, &g_som_wb[canal]);
+}
+static void audio_encerrar(void) {
+  if (g_ndsp) {
+    for (int ch = 0; ch < 8; ch++) ndspChnWaveBufClear(ch);
+    ndspExit();
+    g_ndsp = 0;
+  }
+  if (g_musica_buf) { linearFree(g_musica_buf); g_musica_buf = NULL; }
+  for (int ch = 0; ch < 8; ch++)
+    if (g_som_buf[ch]) { linearFree(g_som_buf[ch]); g_som_buf[ch] = NULL; }
+}
+
+int main(void) {
+  gfxInitDefault();
+  gfxSet3D(false);
+  if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) { gfxExit(); return 1; }
+  if (!C2D_Init(C2D_DEFAULT_MAX_OBJECTS)) { C3D_Fini(); gfxExit(); return 1; }
+  C2D_Prepare();
+  topT = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+  botT = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
+  buf = C2D_TextBufNew(8192);
+  if (!topT || !botT || !buf || !C3D_TexInit(&fbTex, 512, 256, GPU_RGBA8)) {
+    if (buf) C2D_TextBufDelete(buf);
+    C2D_Fini(); C3D_Fini(); gfxExit();
+    return 1;
+  }
+  C3D_TexSetFilter(&fbTex, GPU_NEAREST, GPU_NEAREST);
+  fbSub.width = FB_W; fbSub.height = FB_H;
+  fbSub.left = 0; fbSub.top = 1.0f;
+  fbSub.right = FB_W / 512.0f; fbSub.bottom = 1.0f - FB_H / 256.0f;
+  fbImg.tex = &fbTex; fbImg.subtex = &fbSub;
+
+  motor_iniciar(NULL);
+  audio_iniciar();
+
+  while (aptMainLoop()) {
+    hidScanInput();
+    u32 held = hidKeysHeld();
+    circlePosition cp; hidCircleRead(&cp);
+    Entrada in = {0};
+    in.esq = (held & KEY_LEFT) || cp.dx < -40;
+    in.dir = (held & KEY_RIGHT) || cp.dx > 40;
+    in.cima = (held & KEY_UP) || cp.dy > 40;
+    in.baixo = (held & KEY_DOWN) || cp.dy < -40;
+    in.a = !!(held & KEY_A);
+    in.b = !!(held & KEY_B);
+    in.x = !!(held & KEY_X);
+    in.y = !!(held & KEY_Y);
+    in.l = !!(held & KEY_L);
+    in.r = !!(held & KEY_R);
+    in.start = !!(held & KEY_START);
+    in.select = !!(held & KEY_SELECT);
+    motor_frame(in);
+    int musica = motor_musica_pedido();
+    if (musica >= 0) tocar_musica(musica);
+    int som;
+    while ((som = motor_som_pedido()) >= 0) tocar_som(som);
+
+    subir_fb();
+    C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+    C2D_TargetClear(topT, C2D_Color32(10, 18, 60, 255));
+    C2D_SceneBegin(topT);
+    C2D_DrawImageAt(fbImg, 0, 0, 0.5f, NULL, 1.0f, 1.0f);
+    C2D_TargetClear(botT, C2D_Color32(12, 24, 74, 255));
+    C2D_SceneBegin(botT);
+    char status[512];
+    const char *st = motor_status();
+    snprintf(status, sizeof status, "%s", st ? st : "");
+    int y = 24;
+    for (char *l = status; *l && y < 214; y += 26) {
+      char *fim = strchr(l, '\n');
+      if (fim) *fim = '\0';
+      texto(24, y, 0.58f, C2D_Color32(255, 255, 255, 255), l);
+      if (!fim) break;
+      l = fim + 1;
+    }
+    C3D_FrameEnd(0);
+  }
+  audio_encerrar();
+  C3D_TexDelete(&fbTex);
+  C2D_TextBufDelete(buf);
+  C2D_Fini(); C3D_Fini(); gfxExit();
+  return 0;
+}
