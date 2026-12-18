@@ -1,0 +1,75 @@
+BasicInfo:
+  Title: "Rede Fantasma - Caca-Virus"
+  ProductCode: "CTR-P-RFAN"
+  Logo: Nintendo
+TitleInfo:
+  Category: Application
+  UniqueId: 0xFF408
+Option:
+  UseOnSD: true
+  FreeProductCode: true
+  EnableCrypt: false
+  EnableCompress: true
+AccessControlInfo:
+  CoreVersion: 2
+  DescVersion: 2
+  ReleaseKernelMajor: "02"
+  ReleaseKernelMinor: "33"
+  FileSystemAccess:
+    - DirectSdmc
+    # Save opcional em sdmc:/rede-fantasma-save.bin e leitura do
+    # sdmc:/3ds/dspfirm.cdc (sem ele o jogo abre mudo, sem crash).
+  MemoryType: Application
+  SystemMode: 64MB
+  IdealProcessor: 0
+  AffinityMask: 1
+  Priority: 16
+  HandleTableSize: 0x200
+  DisableDebug: false
+  PermitMainFunctionArgument: true
+  MemoryMapping:
+    # NDSP: memoria compartilhada do DSP (sem isto o .cia crasha
+    # ao abrir; o HBL ja mapeia, por isso o .3dsx funcionava).
+    - 1ff50000-1ff57fff
+    - 1ff70000-1ff77fff
+    - 1f000000-1f5fffff:r
+  SystemCallAccess:
+    ArbitrateAddress: 34
+    Break: 60
+    CancelTimer: 28
+    ClearEvent: 25
+    CloseHandle: 35
+    ConnectToPort: 45
+    ControlMemory: 1
+    CreateEvent: 23
+    CreateMemoryBlock: 30
+    CreateMutex: 19
+    CreateSemaphore: 21
+    CreateThread: 8
+    CreateTimer: 26
+    DuplicateHandle: 39
+    ExitProcess: 3
+    ExitThread: 9
+    GetProcessIdealProcessor: 6
+    GetSystemInfo: 42
+    GetThreadPriority: 11
+    MapMemoryBlock: 31
+    OutputDebugString: 61
+    QueryMemory: 2
+    ReleaseMutex: 20
+    ReleaseSemaphore: 22
+    SendSyncRequest: 50
+    SetThreadPriority: 12
+    SetTimer: 27
+    SignalEvent: 24
+    SleepThread: 10
+    UnmapMemoryBlock: 32
+    WaitSynchronizationN: 37
+  ServiceAccessControl:
+    - apt:U
+    - cfg:u
+    - dsp::DSP
+    - fs:USER
+    - gsp::Gpu
+    - hid:USER
+    - ldr:ro
