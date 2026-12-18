@@ -1,0 +1,54 @@
+name: Build 3DS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Teste host (motor puro)
+        run: |
+          apt-get update
+          apt-get install -y gcc libc6-dev
+          mkdir -p renders
+          gcc -O2 -std=gnu99 -Wall -Wextra -o /tmp/teste_host tools/teste_host.c source/motor.c -lm
+          /tmp/teste_host
+
+      - name: Build (.3dsx + .smdh)
+        run: |
+          export DEVKITPRO=/opt/devkitpro
+          export DEVKITARM=/opt/devkitpro/devkitARM
+          make
+          ls -lh RedeFantasma3DS.3dsx RedeFantasma3DS.smdh
+
+      - name: Baixar bannertool e makerom
+        run: |
+          apt-get install -y curl unzip
+          curl -sL -o /tmp/bannertool.zip https://github.com/Steveice10/bannertool/releases/download/1.2.0/bannertool.zip
+          unzip -o /tmp/bannertool.zip -d /tmp/bannertool
+          install -m755 /tmp/bannertool/linux-x86_64/bannertool /usr/local/bin/bannertool
+          curl -sL -o /tmp/makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.3/makerom-v0.18.3-ubuntu_x86_64.zip
+          unzip -o /tmp/makerom.zip -d /tmp/makerom
+          install -m755 /tmp/makerom/makerom /usr/local/bin/makerom
+
+      - name: Gerar CIA
+        run: |
+          bannertool makebanner -i banner.png -a banner.wav -o banner.bin
+          bannertool makesmdh -s "Rede Fantasma" -l "Rede Fantasma" -p "DarknessMetal7" -i icon.png -o icon.bin
+          makerom -f cia -o RedeFantasma3DS.cia -elf RedeFantasma3DS.elf -rsf RedeFantasma3DS.rsf -banner banner.bin -icon icon.bin
+          ls -lh RedeFantasma3DS.cia
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RedeFantasma3DS
+          path: |
+            RedeFantasma3DS.3dsx
+            RedeFantasma3DS.smdh
+            RedeFantasma3DS.cia
+          if-no-files-found: error
