@@ -30,9 +30,8 @@ jobs:
       - name: Baixar bannertool e makerom
         run: |
           apt-get install -y curl unzip
-          curl -fsSL -o /tmp/bannertool.tar.gz https://github.com/carstene1ns/3ds-bannertool/releases/download/1.2.3/bannertool-1.2.3-linux.tar.gz
-          mkdir -p /tmp/bannertool
-          tar -xzf /tmp/bannertool.tar.gz -C /tmp/bannertool
+          curl -fsSL -o /tmp/bannertool.zip https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip
+          unzip -o /tmp/bannertool.zip -d /tmp/bannertool
           install -m755 "$(find /tmp/bannertool -type f -name bannertool | head -n 1)" /usr/local/bin/bannertool
           curl -fsSL -o /tmp/makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.3/makerom-v0.18.3-ubuntu_x86_64.zip
           unzip -o /tmp/makerom.zip -d /tmp/makerom
