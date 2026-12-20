@@ -1,4 +1,4 @@
-/* Rede Fantasma - Caca-Virus (3DS): jogo original EMBUTIDO.
+/* Rede Fantasma - Caçador de Virus (3DS): jogo original EMBUTIDO.
    Motor proprio desenha 400x240 na tela de cima; tela de baixo
    mostra status/comandos em pt-BR. Musica chiptune e efeitos
    sintetizados no aparelho (sem dspfirm abre mudo, sem crash).

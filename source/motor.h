@@ -1,4 +1,4 @@
-/* Rede Fantasma - Caca-Virus (3DS)
+/* Rede Fantasma - Caçador de Virus (3DS)
    Jogo original em pt-BR, EMBUTIDO no executavel, inspirado nas
    mecanicas classicas de batalha em grade 6x3 com chips (estilo
    Mega Man Battle Network, do qual o Guigo e fa) e no homebrew

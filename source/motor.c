@@ -1,10 +1,10 @@
-/* Rede Fantasma - Caca-Virus: motor original em pt-BR.
+/* Rede Fantasma - Caçador de Virus: motor original em pt-BR.
    Batalha em grade 6x3 fiel ao estilo Battle Network: paineis
    azuis/vermelhos, mover painel a painel, buster com carga,
    medidor de chips com tela de selecao e codigos, roubo de area, paineis
    rachados/buraco/lava, chips que surgem na arena, ondas de
    fantasmas e depois virus (como no homebrew de caca-fantasmas),
-   modo infinito e pontuacao. 7 personagens jogaveis originais.
+   modo infinito e pontuacao. 6 personagens jogaveis originais.
    Arte, nomes, musicas e textos 100% nossos. */
 #include "motor.h"
 #include <stdio.h>
@@ -243,55 +243,133 @@ static void texto_c_contorno(int y, int esc, uint32_t c, uint32_t cont,
 }
 
 /* ---------- dados do jogo ---------- */
-enum { T_TITULO, T_AJUDA, T_SELECAO, T_LUTA, T_CUSTOM, T_PAUSA, T_FIM };
+enum { T_TITULO, T_AJUDA, T_SELECAO, T_LUTA, T_CUSTOM, T_PAUSA, T_FIM,
+       T_LOJA };
 enum { P_NORMAL, P_RACHADO, P_BURACO, P_LAVA, P_GELO };
 enum { E_FANTASMA, E_SOMBRA, E_CAPACETE, E_CANHAO, E_ESPADA, E_BOMBA,
-       E_CURANDEIRO, E_REI };
+       E_CURANDEIRO, E_ARANHA, E_EXPLOSIVO, E_LADRAO, E_INVOCADOR, E_REI };
+#define TOTAL_CHIPS 48
+#define TOTAL_FASES 8
+#define VALOR_MAX_SAVE 9999999 /* teto de moedas/recorde no save */
 
 typedef struct {
   const char *nome, *titulo, *especial;
   int hp, velocidade, buster, carga_dano, carga_tempo;
   uint32_t cor, cor2, pele, cabelo;
-  int visual; /* 0 ceifador 1 darkness 2 batuta 3 nuscas 4 piu 5 mushi 6 alex */
+  int visual; /* 0 darkness 1 batuta 2 nuscas 3 piu 4 mushi 5 alex */
 } Personagem;
-static const Personagem PERSONAGENS[7] = {
- {"CEIFADOR", "CAÇA-FANTASMAS", "RAIO DELEÇÃO", 500, 9, 6, 60, 55,
-  COR(70, 60, 120), COR(180, 220, 255), COR(235, 220, 200), COR(40, 35, 70), 0},
- {"DARKNESS", "GARRAS DAS TREVAS", "GARRAS SOMBRIA", 450, 7, 5, 55, 45,
-  COR(60, 30, 110), COR(160, 60, 220), COR(240, 205, 180), COR(90, 40, 160), 1},
+static const Personagem PERSONAGENS[6] = {
+ {"DARKNESS", "GARRAS DAS TREVAS", "GARRAS SOMBRIAS", 450, 7, 5, 55, 45,
+  COR(60, 30, 110), COR(160, 60, 220), COR(240, 205, 180), COR(90, 40, 160), 0},
  {"BATUTA", "PUNHO SÍSMICO", "ONDA SÍSMICA", 650, 12, 8, 80, 70,
-  COR(35, 35, 40), COR(220, 90, 40), COR(235, 195, 165), COR(30, 25, 25), 2},
+  COR(35, 35, 40), COR(220, 90, 40), COR(235, 195, 165), COR(30, 25, 25), 1},
  {"NUSCAS", "CURTO-CIRCUITO", "APAGÃO TOTAL", 420, 6, 5, 45, 35,
-  COR(40, 110, 60), COR(120, 230, 140), COR(240, 210, 185), COR(45, 35, 30), 3},
+  COR(40, 110, 60), COR(120, 230, 140), COR(240, 210, 185), COR(45, 35, 30), 2},
  {"PIU", "RITMO DA REDE", "NOTAS GUIADAS", 430, 7, 5, 50, 45,
-  COR(35, 80, 200), COR(255, 210, 60), COR(240, 205, 180), COR(30, 25, 25), 4},
+  COR(35, 80, 200), COR(255, 210, 60), COR(240, 205, 180), COR(30, 25, 25), 3},
  {"MUSHI", "JUDÔ DIGITAL", "ARREMESSO FATAL", 580, 10, 7, 70, 60,
-  COR(190, 40, 45), COR(255, 150, 90), COR(235, 195, 165), COR(60, 55, 55), 5},
+  COR(190, 40, 45), COR(255, 150, 90), COR(235, 195, 165), COR(60, 55, 55), 4},
  {"ALEX", "SOMBRA VELOZ", "ATAQUE PELAS COSTAS", 440, 6, 6, 50, 40,
-  COR(25, 25, 35), COR(70, 160, 255), COR(240, 205, 180), COR(20, 20, 25), 6},
+  COR(25, 25, 35), COR(70, 160, 255), COR(240, 205, 180), COR(20, 20, 25), 5},
 };
 
-typedef struct { const char *nome; int dano; } ChipDef;
-static const ChipDef CHIPS[12] = {
- {"CANHÃO", 40}, {"ESPADA LARGA", 80}, {"ESPADA LONGA", 80},
- {"BOMBA", 60}, {"RECUPERA", 0}, {"TROVÃO", 50}, {"FOGO", 70},
- {"GELO", 60}, {"ÁREA", 0}, {"ESCUDO", 0}, {"MÍSSIL", 50},
- {"QUEBRA", 90},
+/* Catalogo de chips: ideias classicas do genero (canhao, espada,
+   bomba, cura, raio, fogo, gelo, area, escudo, missil, quebra,
+   vento, veneno, painel, invocacao, suporte...), com nomes, arte e
+   textos 100% nossos. preco 0 = ja vem na pasta; so_loja = nao cai
+   em batalha, so comprando com Moedas de Dados. codigo 0..4 = A..E,
+   5 = *. desc: duas linhas curtas p/ a loja. */
+typedef struct {
+  const char *nome; int dano, preco, codigo, so_loja; const char *desc;
+} ChipDef;
+static const ChipDef CHIPS[TOTAL_CHIPS] = {
+ {"CANHÃO", 40, 0, 0, 0, "TIRO FORTE NA LINHA\nDA FRENTE"},
+ {"ESPADA LARGA", 80, 0, 1, 0, "CORTE NA COLUNA\nDA FRENTE, 3 LINHAS"},
+ {"ESPADA LONGA", 80, 0, 2, 0, "CORTE DE 2 PAINÉIS\nNA SUA LINHA"},
+ {"BOMBA", 60, 0, 3, 0, "BOMBA EM ARCO QUE\nEXPLODE EM CRUZ"},
+ {"RECUPERA", 0, 0, 4, 0, "RECUPERA 80 DE HP"},
+ {"TROVÃO", 50, 0, 0, 0, "RAIO EM TODOS OS\nINIMIGOS DA TELA"},
+ {"FOGO", 70, 0, 1, 0, "CHAMA QUE PERFURA\nA LINHA INTEIRA"},
+ {"GELO", 60, 0, 2, 0, "CONGELA TODOS OS\nINIMIGOS UM POUCO"},
+ {"ÁREA", 0, 0, 5, 0, "ROUBA 1 COLUNA DO\nLADO INIMIGO"},
+ {"ESCUDO", 0, 0, 3, 0, "ESCUDO QUE BLOQUEIA\nDANO POR UM TEMPO"},
+ {"MÍSSIL", 50, 0, 4, 0, "MÍSSIL GUIADO NO\nINIMIGO MAIS FORTE"},
+ {"QUEBRA", 90, 0, 0, 0, "MARRETA QUE RACHA\nO PAINEL DO ALVO"},
+ {"CANHÃO DUPLO", 35, 300, 1, 0, "DOIS TIROS DE CANHÃO\nEM SEQUÊNCIA"},
+ {"CANHÃO PESADO", 120, 900, 2, 0, "TIRO GIGANTE E LENTO\nDE DANO BRUTAL"},
+ {"ESPADA CURTA", 60, 250, 3, 0, "CORTE RÁPIDO NA FRENTE\nE PASSO PROTEGIDO"},
+ {"ESPADA CRUZ", 90, 700, 4, 0, "CORTE EM CRUZ NO\nPAINEL DA FRENTE"},
+ {"LÂMINA SOMBRIA", 110, 1200, 0, 1, "LÂMINA DAS TREVAS EM\n2 COLUNAS, 3 LINHAS"},
+ {"BOMBA GRANDE", 100, 600, 1, 0, "BOMBÃO EM ARCO COM\nEXPLOSÃO MAIOR"},
+ {"MINA OCULTA", 90, 500, 2, 0, "MINA NO PAINEL INIMIGO\nEXPLODE AO PISAR"},
+ {"RECUPERA+", 0, 650, 3, 0, "RECUPERA 180 DE HP"},
+ {"CURA TOTAL", 0, 2500, 5, 1, "RECUPERA TODO O HP\nDE UMA VEZ"},
+ {"RAIO CADEIA", 70, 800, 4, 0, "RAIO EM TODOS E\nATORDOA UM POUCO"},
+ {"CHUVA DE RAIOS", 40, 900, 0, 0, "3 RAIOS CAEM EM\nINIMIGOS SORTEADOS"},
+ {"BOLA DE FOGO", 90, 700, 1, 0, "BOLA QUE PERFURA E\nDEIXA LAVA NO ALVO"},
+ {"PAREDE DE FOGO", 80, 850, 2, 0, "PAREDE DE CHAMAS NA\nCOLUNA INIMIGA"},
+ {"ESTACA DE GELO", 80, 550, 3, 0, "ESTACA QUE CONGELA\nQUEM ACERTAR"},
+ {"NEVASCA", 70, 1100, 4, 0, "GELO EM TODOS COM\nCONGELAMENTO LONGO"},
+ {"ÁREA DUPLA", 0, 1400, 5, 1, "ROUBA 2 COLUNAS DO\nLADO INIMIGO"},
+ {"BARREIRA", 0, 600, 0, 0, "BARREIRA QUE ABSORVE\n120 DE DANO"},
+ {"ESPELHO", 0, 1000, 1, 0, "DEVOLVE O DANO QUE\nVOCÊ RECEBER"},
+ {"MÍSSIL TRIPLO", 40, 1100, 2, 0, "3 MÍSSEIS GUIADOS\nNOS INIMIGOS"},
+ {"QUEBRA TOTAL", 130, 1300, 3, 0, "MARRETADA QUE IGNORA\nCAPACETE E RACHA"},
+ {"VENTO CORTE", 60, 450, 4, 0, "VENTO NA LINHA QUE\nEMPURRA O INIMIGO"},
+ {"FURACÃO", 80, 950, 0, 0, "PUXA TODOS PRA FRENTE\nCOM DANO"},
+ {"NUVEM TÓXICA", 30, 700, 1, 0, "VENENO EM TODOS:\nDANO AOS POUCOS"},
+ {"DRENO VITAL", 70, 800, 2, 0, "DRENA O DA FRENTE E\nCURA METADE DO DANO"},
+ {"PAINEL LAVA", 50, 750, 3, 0, "COLUNA INIMIGA VIRA\nLAVA QUE QUEIMA"},
+ {"PAINEL GELO", 40, 500, 4, 0, "PAINÉIS INIMIGOS\nVIRAM GELO ESCORREGADIO"},
+ {"REPARO", 0, 400, 5, 0, "CONSERTA OS PAINÉIS\nE CURA 50 DE HP"},
+ {"FANTASMA ALIADO", 60, 1200, 0, 0, "INVOCA FANTASMA QUE\nATIRA POR VOCÊ"},
+ {"GOLEM DE DADOS", 150, 1600, 1, 1, "GOLEM ESMAGA A COLUNA\nDA FRENTE INTEIRA"},
+ {"TORRE VIGIA", 0, 900, 2, 0, "TORRE QUE ATIRA\nSOZINHA POR UM TEMPO"},
+ {"BUSTER TURBO", 0, 800, 3, 0, "BUSTER COM DANO\nDOBRADO POR UM TEMPO"},
+ {"PASSO RÁPIDO", 0, 500, 4, 0, "MOVER BEM MAIS RÁPIDO\nPOR UM TEMPO"},
+ {"RELÓGIO PARADO", 0, 1500, 5, 1, "PARA TODOS E ENCHE\nA BARRA DE CHIPS"},
+ {"METEOROS", 50, 1800, 0, 1, "5 METEOROS CAEM NOS\nINIMIGOS DA TELA"},
+ {"ECO DE CHIP", 0, 1000, 5, 0, "REPETE O ÚLTIMO CHIP\nQUE VOCÊ USOU"},
+ {"ÍMÃ MOEDAS", 30, 600, 1, 0, "ATRAI 50 MOEDAS DE\nDADOS E FERE TODOS"},
 };
-
+/* cenarios: nome + paleta do fundo (fases 6, 7 e 8 sao novos) */
+typedef struct {
+  const char *nome; uint32_t topo, base, brilho, circuito, chuva;
+} Cenario;
+static const Cenario CENARIOS[TOTAL_FASES] = {
+ {"BECO DE DADOS", COR(6,10,38), COR(16,26,78), COR(19,40,98),
+  COR(40,110,190), COR(90,210,255)},
+ {"FORNALHA BINÁRIA", COR(34,8,10), COR(84,26,16), COR(110,40,20),
+  COR(230,120,50), COR(255,170,80)},
+ {"LAGO CONGELADO", COR(4,24,44), COR(14,58,96), COR(24,84,128),
+  COR(110,220,250), COR(190,245,255)},
+ {"FLORESTA DE CIRCUITOS", COR(4,28,18), COR(12,62,38), COR(18,84,50),
+  COR(70,220,130), COR(150,255,190)},
+ {"CEMITÉRIO DIGITAL", COR(20,10,44), COR(48,28,86), COR(64,40,110),
+  COR(170,120,255), COR(210,180,255)},
+ {"PORTO NEON", COR(26,6,40), COR(70,16,84), COR(96,26,110),
+  COR(255,90,200), COR(255,160,225)},
+ {"DESERTO DE SILÍCIO", COR(44,28,8), COR(110,74,26), COR(140,98,40),
+  COR(255,205,110), COR(255,230,160)},
+ {"TRONO DO REI", COR(16,6,34), COR(52,20,78), COR(76,32,104),
+  COR(255,205,90), COR(230,190,255)},
+};
 typedef struct {
   int ativo, tipo, col, lin, hp, hp_max, timer, estado, flash, congela;
+  int veneno; /* dano aos poucos */
   float x, y; /* posicao suave em pixels */
 } Inimigo;
 typedef struct {
   int ativo, dono, col, lin, dano, tipo; float x, y, vx, vy;
   int alvo; /* indice do inimigo (missil/nota) */
+  int efeito; /* 1 congela 2 empurra 3 lava 4 veneno */
 } Tiro;
 typedef struct { int ativo; float x, y, vx, vy; int vida; uint32_t cor; } Particula;
 typedef struct { int ativo, col, lin, chip; } Item; /* chip -1 = bugfrag */
 typedef struct { int ativo, valor, vida; float x, y; uint32_t cor; } Numero;
 enum { EF_ANEL, EF_CORTE, EF_RAIO, EF_CRUZ, EF_FLASH };
 typedef struct { int ativo, tipo, vida, max; float x, y; uint32_t cor; } Efeito;
+typedef struct { int ativo, col, lin, timer, dano; } Mina;
 
 static int estado, quadro;
 static Entrada ant;
@@ -304,6 +382,15 @@ static int rnd_n(int n) { return n > 0 ? (int)(rnd() % (unsigned)n) : 0; }
 
 static int menu_sel, modo_infinito, pers_sel;
 static int fase, pontuacao, recorde, fase_liberada;
+/* dinheiro e loja: Moedas de Dados ganhas derrotando inimigos */
+static int moedas, moedas_ganhas_fase, moedas_ganhas_partida;
+static int ultimo_bonus, dano_na_fase;
+static uint32_t chips_tem_lo, chips_tem_hi; /* pasta: 1 bit por chip */
+static int loja_sel, loja_volta, loja_proxima_fase, loja_confirmando;
+static int loja_msg_timer; static char loja_msg[64];
+static int barreira_hp, reflexo_timer, buster_timer, passo_timer;
+static int regen_timer, j_lento, aliado_tipo, aliado_timer, ultimo_chip;
+static Mina minas[6];
 static int jogador, j_col, j_lin, j_hp, j_hp_max, j_flash, j_invuln;
 static float j_x, j_y;
 static int mover_cd, tiro_cd, carregando, carga, especial_medidor;
@@ -334,7 +421,47 @@ static int painel_x(int col) { return 50 + col * 50; }
 static int painel_y(int lin) { return 104 + lin * 40; }
 static int centro_x(int col) { return painel_x(col) + 25; }
 static int centro_y(int lin) { return painel_y(lin) + 30; } /* pes */
-static int limite_col_jogador(void) { return area_extra ? 3 : 2; }
+static void explodir(float x, float y, uint32_t c, int n);
+static void numero_flutuante(float x, float y, int valor, uint32_t cor);
+static int limite_col_jogador(void) {
+  int l = 2 + area_extra; return l > 4 ? 4 : l;
+}
+static int cenario_atual(void) {
+  if (!modo_infinito) return fase >= 1 && fase <= TOTAL_FASES ? fase - 1 : 0;
+  return ((abatidos_f + abatidos_v) / 15) % TOTAL_FASES;
+}
+static int chip_tem(int chip) {
+  if (chip < 0 || chip >= TOTAL_CHIPS) return 0;
+  return chip < 32 ? (int)((chips_tem_lo >> chip) & 1u)
+                   : (int)((chips_tem_hi >> (chip - 32)) & 1u);
+}
+static void chip_dar(int chip) {
+  if (chip < 0 || chip >= TOTAL_CHIPS) return;
+  if (chip < 32) chips_tem_lo |= 1u << chip;
+  else chips_tem_hi |= 1u << (chip - 32);
+}
+static int chips_tem_n(void) {
+  int n = 0; for (int i = 0; i < TOTAL_CHIPS; i++) n += chip_tem(i);
+  return n;
+}
+static int chip_aleatorio_tem(void) {
+  int lista[TOTAL_CHIPS], n = 0;
+  for (int i = 0; i < TOTAL_CHIPS; i++) if (chip_tem(i)) lista[n++] = i;
+  return n ? lista[rnd_n(n)] : 0;
+}
+static void ganhar_moedas(int qtd, float x, float y) {
+  if (qtd <= 0) return;
+  /* teto: sem ele, farmar no infinito estourava o valor que o
+     carregar() aceitava e o save descartava moedas e pasta */
+  moedas += qtd; if (moedas > VALOR_MAX_SAVE) moedas = VALOR_MAX_SAVE;
+  moedas_ganhas_fase += qtd;
+  if (moedas_ganhas_fase > VALOR_MAX_SAVE) moedas_ganhas_fase = VALOR_MAX_SAVE;
+  moedas_ganhas_partida += qtd;
+  if (moedas_ganhas_partida > VALOR_MAX_SAVE)
+    moedas_ganhas_partida = VALOR_MAX_SAVE;
+  numero_flutuante(x, y, qtd, COR(255, 214, 80));
+  explodir(x, y + 6, COR(255, 214, 80), 6);
+}
 
 static void explodir(float x, float y, uint32_t c, int n) {
   for (int i = 0; i < 96 && n > 0; i++) if (!particulas[i].ativo) {
@@ -366,32 +493,85 @@ static void mostrar_faixa(const char *txt) {
   faixa_timer = 85;
 }
 
-/* ---------- save: recorde + fase liberada ---------- */
+/* ---------- save: recorde + fase + moedas + pasta de chips ----------
+   Formato novo estende o antigo: os 4 primeiros inteiros sao os
+   mesmos de sempre (save antigo abre sem quebrar, com 0 moedas e os
+   12 chips iniciais); depois vem moedas, mascara da pasta e um
+   segundo checksum. */
 static void caminho_save(char *buf, int cap) {
   if (dir_save[0]) snprintf(buf, cap, "%s/rede-fantasma-save.bin", dir_save);
   else snprintf(buf, cap, "sdmc:/rede-fantasma-save.bin");
 }
+static int limitar_save(int v) {
+  return v < 0 ? 0 : v > VALOR_MAX_SAVE ? VALOR_MAX_SAVE : v;
+}
 static void salvar(void) {
-  char caminho[320]; caminho_save(caminho, sizeof caminho);
-  FILE *f = fopen(caminho, "wb");
-  if (!f) return;
-  int dados[4] = {0x52465031, recorde, fase_liberada, 0};
+  char caminho[320], tmp[336], bak[336];
+  caminho_save(caminho, sizeof caminho);
+  snprintf(tmp, sizeof tmp, "%s.tmp", caminho);
+  snprintf(bak, sizeof bak, "%s.bak", caminho);
+  int dados[8];
+  dados[0] = 0x52465031; dados[1] = limitar_save(recorde);
+  dados[2] = fase_liberada < 1 ? 1
+             : fase_liberada > TOTAL_FASES ? TOTAL_FASES : fase_liberada;
   dados[3] = dados[0] ^ dados[1] ^ dados[2];
-  fwrite(dados, sizeof(int), 4, f); fclose(f);
+  dados[4] = limitar_save(moedas);
+  dados[5] = (int)chips_tem_lo;
+  dados[6] = (int)(chips_tem_hi & ((1u << (TOTAL_CHIPS - 32)) - 1u));
+  dados[7] = dados[0] ^ dados[4] ^ dados[5] ^ dados[6] ^ 0x4C4F4A41;
+  /* escrita atomica igual aos outros homebrews: grava o .tmp,
+     confere a escrita e so entao gira principal -> .bak -> novo.
+     Nunca abre o principal com "wb" (queda de energia no meio
+     apagava o save bom) e nunca rename por cima de arquivo
+     existente (o FS do 3DS nao garante isso). */
+  FILE *f = fopen(tmp, "wb");
+  if (!f) return;
+  int ok = fwrite(dados, sizeof(int), 8, f) == 8;
+  if (fflush(f) != 0) ok = 0;
+  if (fclose(f) != 0) ok = 0;
+  if (!ok) { remove(tmp); return; }
+  FILE *existe = fopen(caminho, "rb");
+  int tem_principal = existe != NULL;
+  if (existe) fclose(existe);
+  if (tem_principal) remove(bak);
+  int tinha_bak = tem_principal && rename(caminho, bak) == 0;
+  if (tem_principal && !tinha_bak) { remove(tmp); return; }
+  if (rename(tmp, caminho) == 0) { remove(bak); return; }
+  if (tinha_bak) rename(bak, caminho); /* restaura o bom */
+  remove(tmp);
+}
+/* Le um arquivo de save; devolve 1 se aplicou. Valor alto legitimo
+   (farm no infinito) e limitado ao teto, nunca motivo pra descartar
+   moedas/pasta/recorde: quem guarda contra corrupcao e o checksum. */
+static int ler_save(const char *caminho) {
+  FILE *f = fopen(caminho, "rb");
+  if (!f) return 0;
+  int dados[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+  size_t lidos = fread(dados, sizeof(int), 8, f); fclose(f);
+  if (lidos < 4 || dados[0] != 0x52465031 ||
+      dados[3] != (dados[0] ^ dados[1] ^ dados[2]) || dados[1] < 0)
+    return 0;
+  recorde = limitar_save(dados[1]);
+  fase_liberada = dados[2] < 1 ? 1
+                  : dados[2] > TOTAL_FASES ? TOTAL_FASES : dados[2];
+  if (lidos == 8 &&
+      dados[7] == (dados[0] ^ dados[4] ^ dados[5] ^ dados[6] ^ 0x4C4F4A41) &&
+      dados[4] >= 0) {
+    moedas = limitar_save(dados[4]);
+    chips_tem_lo = (uint32_t)dados[5];
+    chips_tem_hi = (uint32_t)dados[6] & ((1u << (TOTAL_CHIPS - 32)) - 1u);
+    for (int i = 0; i < 12; i++) chip_dar(i); /* iniciais sempre */
+  }
+  return 1;
 }
 static void carregar(void) {
-  recorde = 0; fase_liberada = 1;
-  char caminho[320]; caminho_save(caminho, sizeof caminho);
-  FILE *f = fopen(caminho, "rb");
-  if (!f) return;
-  int dados[4] = {0, 0, 0, 0};
-  size_t lidos = fread(dados, sizeof(int), 4, f); fclose(f);
-  if (lidos == 4 && dados[0] == 0x52465031 &&
-      dados[3] == (dados[0] ^ dados[1] ^ dados[2]) &&
-      dados[1] >= 0 && dados[1] < 10000000 &&
-      dados[2] >= 1 && dados[2] <= 5) {
-    recorde = dados[1]; fase_liberada = dados[2];
-  }
+  recorde = 0; fase_liberada = 1; moedas = 0;
+  chips_tem_lo = 0; chips_tem_hi = 0;
+  for (int i = 0; i < 12; i++) chip_dar(i); /* pasta inicial */
+  char caminho[320], bak[336];
+  caminho_save(caminho, sizeof caminho);
+  snprintf(bak, sizeof bak, "%s.bak", caminho);
+  if (!ler_save(caminho)) ler_save(bak); /* principal ruim: usa o .bak */
 }
 
 /* ---------- batalha ---------- */
@@ -401,16 +581,23 @@ static int inimigos_vivos(void) {
 }
 static void iniciar_fase(int f) {
   fase = f; etapa = 0; abatidos_f = 0; abatidos_v = 0;
-  cota_fantasmas = modo_infinito ? 9999 : 8 + f * 4;
-  cota_virus = modo_infinito ? 9999 : 5 + f * 3;
+  cota_fantasmas = modo_infinito ? 9999 : 10 + f * 2;
+  cota_virus = modo_infinito ? 9999 : 6 + f * 2;
+  dano_na_fase = 0; moedas_ganhas_fase = 0; ultimo_bonus = 0;
+  barreira_hp = 0; reflexo_timer = 0; buster_timer = 0; passo_timer = 0;
+  regen_timer = 0; j_lento = 0; aliado_tipo = 0; aliado_timer = 0;
+  memset(minas, 0, sizeof minas);
   for (int c = 0; c < 6; c++) for (int l = 0; l < 3; l++) {
     paineis[c][l] = P_NORMAL; painel_timer[c][l] = 0;
   }
-  /* perigos da fase, como nos paineis especiais do Battle Network */
+  /* perigos de cada cenario, como paineis especiais do genero */
   if (f >= 2) paineis[4][1] = P_LAVA;
-  if (f >= 3) { paineis[1][0] = P_RACHADO; paineis[5][2] = P_LAVA; }
-  if (f >= 4) { paineis[2][2] = P_GELO; paineis[3][0] = P_RACHADO; }
+  if (f >= 3) { paineis[1][0] = P_GELO; paineis[5][2] = P_GELO; }
+  if (f >= 4) { paineis[2][2] = P_RACHADO; paineis[3][0] = P_RACHADO; }
   if (f >= 5) { paineis[0][1] = P_RACHADO; paineis[4][0] = P_LAVA; }
+  if (f >= 6) { paineis[5][0] = P_RACHADO; paineis[3][2] = P_GELO; }
+  if (f >= 7) { paineis[4][2] = P_LAVA; paineis[1][2] = P_RACHADO; }
+  if (f >= 8) { paineis[5][1] = P_LAVA; paineis[2][0] = P_RACHADO; }
   memset(inimigos, 0, sizeof inimigos);
   memset(tiros, 0, sizeof tiros);
   memset(itens, 0, sizeof itens);
@@ -418,44 +605,53 @@ static void iniciar_fase(int f) {
   custom_medidor = 0; spawn_timer = 40;
   j_col = 1; j_lin = 1;
   j_x = centro_x(j_col); j_y = centro_y(j_lin);
-  char buf[48];
+  char buf[64];
   snprintf(buf, sizeof buf, "FASE %d - CACE %d FANTASMAS!", f, cota_fantasmas);
   if (modo_infinito) snprintf(buf, sizeof buf, "MODO INFINITO - SOBREVIVA!");
   avisar(buf);
   if (modo_infinito) mostrar_faixa("MODO INFINITO!");
-  else { char fb2[48]; snprintf(fb2, sizeof fb2, "FASE %d", f);
-         mostrar_faixa(fb2); }
+  else mostrar_faixa(CENARIOS[f - 1].nome);
   memset(numeros, 0, sizeof numeros);
   memset(efeitos, 0, sizeof efeitos);
   j_ataque = 0; j_movendo = 0; tremor = 0;
-  musica_pedida = (f >= 5 && !modo_infinito) ? 2 : 1;
+  musica_pedida = (f >= TOTAL_FASES && !modo_infinito) ? 2 : 1;
 }
 static void iniciar_jogo(void) {
   jogador = pers_sel;
   j_hp_max = PERSONAGENS[jogador].hp; j_hp = j_hp_max;
   pontuacao = 0; especial_medidor = 0; fila_n = 0;
+  moedas_ganhas_partida = 0; ultimo_chip = -1;
   j_flash = 0; j_invuln = 0; carregando = 0; carga = 0;
   iniciar_fase(1);
   estado = T_LUTA;
 }
-static void nascer_inimigo(void) {
+static int inimigo_hp_base(int tipo) {
+  switch (tipo) {
+    case E_FANTASMA: return 40; case E_SOMBRA: return 60;
+    case E_CAPACETE: return 90; case E_CANHAO: return 80;
+    case E_ESPADA: return 100; case E_BOMBA: return 70;
+    case E_CURANDEIRO: return 80; case E_ARANHA: return 90;
+    case E_EXPLOSIVO: return 70; case E_LADRAO: return 80;
+    case E_INVOCADOR: return 130; default: return 900; /* rei */
+  }
+}
+static int inimigo_moedas(int tipo) { /* recompensa em Moedas de Dados */
+  switch (tipo) {
+    case E_FANTASMA: return 12; case E_SOMBRA: return 30;
+    case E_CAPACETE: return 25; case E_CANHAO: return 25;
+    case E_ESPADA: return 35; case E_BOMBA: return 25;
+    case E_CURANDEIRO: return 40; case E_ARANHA: return 45;
+    case E_EXPLOSIVO: return 35; case E_LADRAO: return 120;
+    case E_INVOCADOR: return 70; default: return 1000; /* rei */
+  }
+}
+static void nascer_tipo(int tipo) {
   int slot = -1;
   for (int i = 0; i < 8; i++) if (!inimigos[i].ativo) { slot = i; break; }
   if (slot < 0) return;
-  int tipo;
-  if (etapa == 0) {
-    tipo = (fase >= 2 && rnd_n(4) == 0) ? E_SOMBRA : E_FANTASMA;
-  } else if (!modo_infinito && fase >= 5 && abatidos_v == cota_virus - 1 &&
-             !inimigos_vivos()) {
-    tipo = E_REI;
-  } else {
-    static const int tipos[6] = {E_CAPACETE, E_CANHAO, E_ESPADA,
-                                 E_BOMBA, E_CURANDEIRO, E_FANTASMA};
-    int maximo = fase + 2; if (maximo > 6) maximo = 6;
-    if (modo_infinito) maximo = 6;
-    tipo = tipos[rnd_n(maximo)];
-  }
   int col = 3 + rnd_n(3), lin = rnd_n(3);
+  if (tipo == E_LADRAO) col = 5;
+  if (tipo == E_EXPLOSIVO) col = 5;
   for (int t = 0; t < 12; t++) {
     int ocupado = 0;
     for (int i = 0; i < 8; i++)
@@ -468,22 +664,41 @@ static void nascer_inimigo(void) {
   memset(e, 0, sizeof *e);
   e->ativo = 1; e->tipo = tipo; e->col = col; e->lin = lin;
   e->x = centro_x(col); e->y = centro_y(lin);
-  int base = tipo == E_FANTASMA ? 40 : tipo == E_SOMBRA ? 60 :
-             tipo == E_CAPACETE ? 90 : tipo == E_CANHAO ? 80 :
-             tipo == E_ESPADA ? 100 : tipo == E_BOMBA ? 70 :
-             tipo == E_CURANDEIRO ? 80 : 900;
-  e->hp_max = e->hp = base + (fase - 1) * 15 +
+  e->hp_max = e->hp = inimigo_hp_base(tipo) + (fase - 1) * 15 +
                       (modo_infinito ? pontuacao / 4000 * 10 : 0);
   e->timer = 50 + rnd_n(70);
   explodir(e->x, e->y - 16, COR(170, 220, 255), 8);
 }
-static void dano_inimigo(int i, int dano, int corpo_a_corpo) {
+static void nascer_inimigo(void) {
+  int tipo;
+  if (etapa == 0) {
+    tipo = (fase >= 2 && rnd_n(4) == 0) ? E_SOMBRA : E_FANTASMA;
+  } else if (!modo_infinito && fase >= TOTAL_FASES &&
+             abatidos_v == cota_virus - 1 && !inimigos_vivos()) {
+    tipo = E_REI;
+  } else {
+    /* virus liberados conforme a fase (novos: aranha, bomba viva,
+       ladrao de moedas e invocador) */
+    static const int tipos[11] = {E_CAPACETE, E_CANHAO, E_FANTASMA,
+      E_ESPADA, E_BOMBA, E_CURANDEIRO, E_ARANHA, E_EXPLOSIVO,
+      E_LADRAO, E_INVOCADOR, E_SOMBRA};
+    int maximo = modo_infinito ? 11 :
+                 fase <= 1 ? 3 : fase == 2 ? 5 : fase == 3 ? 7 :
+                 fase == 4 ? 8 : fase == 5 ? 9 : 11;
+    tipo = tipos[rnd_n(maximo)];
+  }
+  nascer_tipo(tipo);
+}
+static void dano_inimigo_ex(int i, int dano, int corpo_a_corpo,
+                            int ignora_defesa) {
   Inimigo *e = &inimigos[i];
   if (!e->ativo || dano <= 0) return;
-  if (e->tipo == E_SOMBRA && !corpo_a_corpo) { /* sombra: so lamina */
-    avisar("SOMBRA: SÓ ESPADA/GARRA/FOICE!"); som(8); return;
+  if (!ignora_defesa && e->tipo == E_SOMBRA && !corpo_a_corpo) {
+    avisar("SOMBRA: SÓ ESPADA OU GARRA!"); som(8); return;
   }
-  if (e->tipo == E_CAPACETE && e->estado == 0) { som(8); return; }
+  if (!ignora_defesa && e->tipo == E_CAPACETE && e->estado == 0) {
+    som(8); return;
+  }
   e->hp -= dano; e->flash = 6;
   especial_medidor += 4; if (especial_medidor > 100) especial_medidor = 100;
   numero_flutuante(e->x, e->y - 52, dano,
@@ -495,8 +710,9 @@ static void dano_inimigo(int i, int dano, int corpo_a_corpo) {
   if (e->hp <= 0) {
     e->ativo = 0;
     int pontos = e->tipo == E_REI ? 5000 : e->tipo == E_SOMBRA ? 300 :
-                 e->tipo >= E_CAPACETE ? 200 : 100;
+                 e->tipo == E_LADRAO ? 400 : e->tipo >= E_CAPACETE ? 200 : 100;
     pontuacao += pontos;
+    ganhar_moedas(inimigo_moedas(e->tipo), e->x, e->y - 66);
     if (etapa == 0 && (e->tipo == E_FANTASMA || e->tipo == E_SOMBRA)) abatidos_f++;
     else abatidos_v++;
     explodir(e->x, e->y - 16, COR(190, 240, 255), 22);
@@ -504,20 +720,47 @@ static void dano_inimigo(int i, int dano, int corpo_a_corpo) {
     efeito(EF_ANEL, e->x, e->y - 18, COR(160, 235, 255), 18);
     if (tremor < 4) tremor = 4;
     som(3);
-    /* drops: chip ou bugfrag, como no caca-fantasmas */
+    /* drops: fragmento de cura ou chip (da pasta, ou chip novo que
+       nao seja exclusivo da loja, desbloqueando na hora) */
     int sorte = rnd_n(10);
     if (sorte < 3) {
       for (int k = 0; k < 6; k++) if (!itens[k].ativo) {
         itens[k].ativo = 1; itens[k].col = rnd_n(limite_col_jogador() + 1);
         itens[k].lin = rnd_n(3);
-        itens[k].chip = sorte == 0 ? -1 : rnd_n(12);
+        if (sorte == 0) itens[k].chip = -1;
+        else if (rnd_n(10) < 3) {
+          int lista[TOTAL_CHIPS], n = 0;
+          for (int c = 0; c < TOTAL_CHIPS; c++)
+            if (!chip_tem(c) && !CHIPS[c].so_loja) lista[n++] = c;
+          itens[k].chip = n ? lista[rnd_n(n)] : chip_aleatorio_tem();
+        } else itens[k].chip = chip_aleatorio_tem();
         break;
       }
     }
   }
 }
+static void dano_inimigo(int i, int dano, int corpo_a_corpo) {
+  dano_inimigo_ex(i, dano, corpo_a_corpo, 0);
+}
 static void dano_jogador(int dano) {
   if (j_invuln > 0 || escudo_timer > 0 || estado != T_LUTA) return;
+  dano_na_fase = 1;
+  if (reflexo_timer > 0) { /* espelho devolve no mais perto */
+    int alvo = -1, dist = 99;
+    for (int i = 0; i < 8; i++) if (inimigos[i].ativo) {
+      int d = abs(inimigos[i].col - j_col) + abs(inimigos[i].lin - j_lin);
+      if (d < dist) { dist = d; alvo = i; }
+    }
+    if (alvo >= 0) dano_inimigo(alvo, dano, 1);
+    efeito(EF_ANEL, j_x, j_y - 22, COR(190, 245, 255), 14);
+  }
+  if (barreira_hp > 0) { /* barreira absorve antes do HP */
+    int absorve = barreira_hp < dano ? barreira_hp : dano;
+    barreira_hp -= absorve; dano -= absorve;
+    numero_flutuante(j_x, j_y - 56, absorve, COR(140, 230, 255));
+    if (barreira_hp == 0) avisar("A BARREIRA QUEBROU!");
+    if (dano <= 0) { j_invuln = 30; som(8); return; }
+  }
   j_hp -= dano; j_flash = 8; j_invuln = 45; carregando = 0; carga = 0;
   numero_flutuante(j_x, j_y - 56, dano, COR(255, 110, 110));
   if (tremor < 6) tremor = 6;
@@ -525,22 +768,29 @@ static void dano_jogador(int dano) {
   som(4);
   if (j_hp <= 0) {
     j_hp = 0; vitoria = 0; fim_timer = 0; estado = T_FIM;
-    if (pontuacao > recorde) { recorde = pontuacao; salvar(); }
+    if (pontuacao > recorde) recorde = pontuacao;
+    salvar(); /* moedas e pasta ficam guardadas mesmo caindo */
     musica_pedida = 0;
   }
 }
-static void atirar(int dono, int col, int lin, int dano, int tipo, int alvo) {
+static void atirar_ex(int dono, int col, int lin, int dano, int tipo,
+                      int alvo, int efeito_tiro) {
   for (int i = 0; i < 32; i++) if (!tiros[i].ativo) {
     Tiro *t = &tiros[i]; memset(t, 0, sizeof *t);
     t->ativo = 1; t->dono = dono; t->col = col; t->lin = lin;
-    t->dano = dano; t->tipo = tipo; t->alvo = alvo;
+    t->dano = dano; t->tipo = tipo; t->alvo = alvo; t->efeito = efeito_tiro;
     t->x = centro_x(col) + (dono == 0 ? 16 : -16);
     t->y = centro_y(lin) - 22;
     t->vx = dono == 0 ? 5.2f : -4.2f;
     if (tipo == 3) t->vx = dono == 0 ? 8.0f : -6.0f;      /* canhao */
     if (tipo == 4) { t->vx = 3.2f; t->vy = -3.4f; }       /* bomba */
+    if (tipo == 8) t->vx = dono == 0 ? 2.6f : -2.6f;     /* pesado */
+    if (tipo == 12 || tipo == 13) t->vx = -3.6f;          /* teia/moeda */
     return;
   }
+}
+static void atirar(int dono, int col, int lin, int dano, int tipo, int alvo) {
+  atirar_ex(dono, col, lin, dano, tipo, alvo, 0);
 }
 static int inimigo_na_frente(int col, int lin) {
   int melhor = -1, melhor_col = 99;
@@ -551,60 +801,225 @@ static int inimigo_na_frente(int col, int lin) {
     }
   return melhor;
 }
+/* ---------- efeitos dos 48 chips ---------- */
+static void curar_jogador(int qtd) {
+  j_hp += qtd; if (j_hp > j_hp_max) j_hp = j_hp_max;
+  explodir(j_x, j_y - 24, COR(120, 255, 150), 14);
+  numero_flutuante(j_x, j_y - 56, qtd, COR(130, 255, 160));
+  for (int k = 0; k < 4; k++)
+    efeito(EF_CRUZ, j_x - 14 + k * 9, j_y - 12 - k * 3,
+           COR(140, 255, 170), 30 + k * 5);
+}
+static void dano_todos(int dano, int lamina) {
+  for (int i = 0; i < 8; i++) if (inimigos[i].ativo)
+    dano_inimigo(i, dano, lamina);
+}
+static void dano_cruz(int col, int lin, int dano, int lamina) {
+  for (int i = 0; i < 8; i++)
+    if (inimigos[i].ativo &&
+        abs(inimigos[i].col - col) + abs(inimigos[i].lin - lin) <= 1)
+      dano_inimigo(i, dano, lamina);
+  explodir(centro_x(col < 0 ? 0 : col > 5 ? 5 : col),
+           centro_y(lin) - 20, COR(255, 190, 110), 16);
+}
+static void dano_coluna(int col, int dano, int lamina) {
+  if (col > 5) col = 5;
+  for (int i = 0; i < 8; i++)
+    if (inimigos[i].ativo && inimigos[i].col == col)
+      dano_inimigo(i, dano, lamina);
+  for (int l = 0; l < 3; l++)
+    efeito(EF_CORTE, centro_x(col), centro_y(l) - 22,
+           COR(190, 250, 255), 13);
+}
+static int inimigo_extremo(int mais_forte) {
+  int alvo = -1, ref = mais_forte ? -1 : 99999;
+  for (int i = 0; i < 8; i++) if (inimigos[i].ativo &&
+      (mais_forte ? inimigos[i].hp > ref : inimigos[i].hp < ref)) {
+    ref = inimigos[i].hp; alvo = i;
+  }
+  return alvo;
+}
 static void usar_chip(int chip) {
   int dano = CHIPS[chip].dano;
   som(5);
   switch (chip) {
     case 0: atirar(0, j_col, j_lin, dano, 3, -1); break;
-    case 1: /* espada larga: coluna da frente, 3 linhas */
-      for (int i = 0; i < 8; i++)
-        if (inimigos[i].ativo && inimigos[i].col == j_col + 1)
-          dano_inimigo(i, dano, 1);
-      explodir(centro_x(j_col + 1), centro_y(j_lin) - 20, COR(160, 240, 255), 14);
-      efeito(EF_CORTE, centro_x(j_col + 1), centro_y(j_lin) - 22,
-             COR(190, 250, 255), 13);
-      break;
-    case 2: /* espada longa: 2 paineis na linha */
+    case 1: dano_coluna(j_col + 1, dano, 1); break;
+    case 2:
       for (int i = 0; i < 8; i++)
         if (inimigos[i].ativo && inimigos[i].lin == j_lin &&
             inimigos[i].col > j_col && inimigos[i].col <= j_col + 2)
           dano_inimigo(i, dano, 1);
-      explodir(centro_x(j_col + 1), centro_y(j_lin) - 20, COR(160, 240, 255), 12);
       efeito(EF_CORTE, centro_x(j_col + 1), centro_y(j_lin) - 22,
              COR(190, 250, 255), 13);
       break;
     case 3: atirar(0, j_col, j_lin, dano, 4, -1); break;
-    case 4: j_hp += 80; if (j_hp > j_hp_max) j_hp = j_hp_max;
-      explodir(j_x, j_y - 24, COR(120, 255, 150), 14); avisar("+80 HP");
-      numero_flutuante(j_x, j_y - 56, 80, COR(130, 255, 160));
-      for (int k = 0; k < 4; k++)
-        efeito(EF_CRUZ, j_x - 14 + k * 9, j_y - 12 - k * 3,
-               COR(140, 255, 170), 30 + k * 5);
-      break;
-    case 5: for (int i = 0; i < 8; i++) if (inimigos[i].ativo) {
+    case 4: curar_jogador(80); avisar("+80 HP"); break;
+    case 5:
+      for (int i = 0; i < 8; i++) if (inimigos[i].ativo)
         efeito(EF_RAIO, inimigos[i].x, inimigos[i].y - 24,
                COR(255, 240, 130), 16);
-        dano_inimigo(i, dano, 0);
-      }
-      avisar("TROVÃO EM TODOS!"); break;
-    case 6: atirar(0, j_col, j_lin, dano, 5, -1); break; /* fogo perfura */
-    case 7: for (int i = 0; i < 8; i++) if (inimigos[i].ativo) {
-        inimigos[i].congela = 130; dano_inimigo(i, dano, 0); }
-      avisar("GELO: INIMIGOS CONGELADOS!"); break;
+      dano_todos(dano, 0); avisar("TROVÃO EM TODOS!"); break;
+    case 6: atirar(0, j_col, j_lin, dano, 5, -1); break;
+    case 7:
+      for (int i = 0; i < 8; i++) if (inimigos[i].ativo)
+        inimigos[i].congela = 130;
+      dano_todos(dano, 0); avisar("GELO: INIMIGOS CONGELADOS!"); break;
     case 8: area_extra = 1; area_timer = 600;
       avisar("ÁREA ROUBADA! +1 COLUNA"); break;
     case 9: escudo_timer = 260; avisar("ESCUDO ATIVO!"); break;
-    case 10: { int alvo = -1, maior = -1;
-      for (int i = 0; i < 8; i++)
-        if (inimigos[i].ativo && inimigos[i].hp > maior) {
-          maior = inimigos[i].hp; alvo = i; }
-      atirar(0, j_col, j_lin, dano, 6, alvo); } break;
+    case 10: atirar(0, j_col, j_lin, dano, 6, inimigo_extremo(1)); break;
     case 11: { int alvo = inimigo_na_frente(j_col, j_lin);
       if (alvo >= 0) {
         paineis[inimigos[alvo].col][inimigos[alvo].lin] = P_RACHADO;
         dano_inimigo(alvo, dano, 1);
       } } break;
+    case 12: /* canhao duplo */
+      atirar(0, j_col, j_lin, dano, 3, -1);
+      atirar(0, j_col > 0 ? j_col - 1 : 0, j_lin, dano, 3, -1);
+      break;
+    case 13: atirar(0, j_col, j_lin, dano, 8, -1); tremor = 4; break;
+    case 14: /* espada curta + passo protegido */
+      dano_cruz(j_col + 1, j_lin, dano, 1);
+      if (j_invuln < 50) j_invuln = 50;
+      break;
+    case 15: dano_cruz(j_col + 1, j_lin, dano, 1);
+      efeito(EF_CORTE, centro_x(j_col + 1), centro_y(j_lin) - 22,
+             COR(255, 240, 170), 15);
+      break;
+    case 16: /* lamina sombria: 2 colunas, 3 linhas */
+      dano_coluna(j_col + 1, dano, 1);
+      dano_coluna(j_col + 2, dano, 1);
+      explodir(centro_x(j_col + 1), centro_y(j_lin) - 22,
+               COR(180, 80, 255), 24);
+      avisar("LÂMINA SOMBRIA!"); break;
+    case 17: atirar_ex(0, j_col, j_lin, dano, 4, -1, 5); break;
+    case 18: { /* mina no painel do inimigo da frente */
+      int alvo = inimigo_na_frente(j_col, j_lin);
+      int mc = alvo >= 0 ? inimigos[alvo].col : (j_col + 2 > 5 ? 5 : j_col + 2);
+      int ml = alvo >= 0 ? inimigos[alvo].lin : j_lin;
+      for (int k = 0; k < 6; k++) if (!minas[k].ativo) {
+        minas[k].ativo = 1; minas[k].col = mc; minas[k].lin = ml;
+        minas[k].timer = 420; minas[k].dano = dano; break;
+      }
+      avisar("MINA PLANTADA!"); } break;
+    case 19: curar_jogador(180); regen_timer = 600;
+      avisar("+180 HP E REGENERAÇÃO"); break;
+    case 20: curar_jogador(j_hp_max); avisar("HP TOTAL!"); break;
+    case 21:
+      for (int i = 0; i < 8; i++) if (inimigos[i].ativo) {
+        efeito(EF_RAIO, inimigos[i].x, inimigos[i].y - 24,
+               COR(255, 240, 130), 16);
+        if (inimigos[i].congela < 70) inimigos[i].congela = 70;
+      }
+      dano_todos(dano, 0); avisar("RAIO EM CADEIA!"); break;
+    case 22: for (int k = 0; k < 3; k++) {
+        int alvo = inimigo_extremo(1);
+        if (alvo < 0) break;
+        efeito(EF_RAIO, inimigos[alvo].x, inimigos[alvo].y - 24,
+               COR(255, 240, 130), 16);
+        dano_inimigo(alvo, dano, 0);
+      }
+      avisar("CHUVA DE RAIOS!"); break;
+    case 23: atirar_ex(0, j_col, j_lin, dano, 5, -1, 3); break;
+    case 24: { int col = j_col + 2 > 5 ? 5 : j_col + 2;
+      for (int l = 0; l < 3; l++)
+        explodir(centro_x(col), centro_y(l) - 20, COR(255, 140, 60), 12);
+      dano_coluna(col, dano, 0); avisar("PAREDE DE FOGO!"); } break;
+    case 25: atirar_ex(0, j_col, j_lin, dano, 3, -1, 1); break;
+    case 26:
+      for (int i = 0; i < 8; i++) if (inimigos[i].ativo)
+        inimigos[i].congela = 230;
+      dano_todos(dano, 0); avisar("NEVASCA! TUDO CONGELADO"); break;
+    case 27: area_extra = 2; area_timer = 600;
+      avisar("ÁREA DUPLA! +2 COLUNAS"); break;
+    case 28: barreira_hp = 120; avisar("BARREIRA DE 120!"); break;
+    case 29: reflexo_timer = 480; avisar("ESPELHO ATIVO!"); break;
+    case 30: for (int k = 0; k < 3; k++)
+        atirar(0, j_col, j_lin, dano, 6, inimigo_extremo(k == 0));
+      break;
+    case 31: { int alvo = inimigo_na_frente(j_col, j_lin);
+      if (alvo >= 0) {
+        paineis[inimigos[alvo].col][inimigos[alvo].lin] = P_RACHADO;
+        dano_inimigo_ex(alvo, dano, 1, 1);
+      }
+      tremor = 6; } break;
+    case 32: /* vento: linha + empurra */
+      for (int i = 0; i < 8; i++)
+        if (inimigos[i].ativo && inimigos[i].lin == j_lin) {
+          dano_inimigo(i, dano, 0);
+          if (inimigos[i].ativo && inimigos[i].col < 5) inimigos[i].col++;
+        }
+      avisar("VENTO CORTE!"); break;
+    case 33: /* furacao: puxa todos pra frente */
+      for (int i = 0; i < 8; i++) if (inimigos[i].ativo) {
+        dano_inimigo(i, dano, 0);
+        if (inimigos[i].ativo) {
+          inimigos[i].col = limite_col_jogador() + 1;
+          if (inimigos[i].col > 5) inimigos[i].col = 5;
+        }
+      }
+      explodir(j_x + 60, j_y - 24, COR(170, 240, 255), 26);
+      avisar("FURACÃO!"); break;
+    case 34:
+      for (int i = 0; i < 8; i++) if (inimigos[i].ativo)
+        inimigos[i].veneno = 360;
+      dano_todos(dano, 0); avisar("NUVEM TÓXICA!"); break;
+    case 35: { int alvo = inimigo_na_frente(j_col, j_lin);
+      if (alvo >= 0) { dano_inimigo(alvo, dano, 1); curar_jogador(dano / 2); }
+      avisar("DRENO VITAL!"); } break;
+    case 36: { int col = j_col + 2 > 5 ? 5 : j_col + 2;
+      for (int l = 0; l < 3; l++) paineis[col][l] = P_LAVA;
+      dano_coluna(col, dano, 0); avisar("PAINÉIS DE LAVA!"); } break;
+    case 37:
+      for (int c = 3; c < 6; c++) for (int l = 0; l < 3; l++)
+        if (paineis[c][l] == P_NORMAL) paineis[c][l] = P_GELO;
+      for (int i = 0; i < 8; i++) if (inimigos[i].ativo &&
+          inimigos[i].congela < 50) inimigos[i].congela = 50;
+      dano_todos(dano, 0); avisar("CHÃO DE GELO!"); break;
+    case 38:
+      for (int c = 0; c < 6; c++) for (int l = 0; l < 3; l++)
+        if (paineis[c][l] == P_RACHADO || paineis[c][l] == P_BURACO)
+          paineis[c][l] = P_NORMAL;
+      curar_jogador(50); avisar("PAINÉIS REPARADOS!"); break;
+    case 39: aliado_tipo = 1; aliado_timer = 600;
+      dano_todos(dano, 1); avisar("FANTASMA ALIADO!"); break;
+    case 40: dano_coluna(j_col + 1, dano, 1); tremor = 8;
+      explodir(centro_x(j_col + 1), centro_y(j_lin) - 24,
+               COR(200, 170, 120), 30);
+      avisar("GOLEM DE DADOS!"); break;
+    case 41: aliado_tipo = 2; aliado_timer = 720;
+      avisar("TORRE VIGIA ATIVA!"); break;
+    case 42: buster_timer = 720; avisar("BUSTER TURBO! DANO x2"); break;
+    case 43: passo_timer = 720; j_lento = 0;
+      if (j_invuln < 60) j_invuln = 60;
+      avisar("PASSO RÁPIDO!"); break;
+    case 44:
+      for (int i = 0; i < 8; i++) if (inimigos[i].ativo)
+        inimigos[i].congela = 200;
+      custom_medidor = 720; avisar("TEMPO PARADO! BARRA CHEIA"); break;
+    case 45: for (int k = 0; k < 5; k++) {
+        int lista[8], n = 0;
+        for (int i = 0; i < 8; i++) if (inimigos[i].ativo) lista[n++] = i;
+        if (!n) break;
+        int alvo = lista[rnd_n(n)];
+        explodir(inimigos[alvo].x, inimigos[alvo].y - 24,
+                 COR(255, 170, 80), 18);
+        dano_cruz(inimigos[alvo].col, inimigos[alvo].lin, dano, 0);
+      }
+      tremor = 6; avisar("CHUVA DE METEOROS!"); break;
+    case 46: /* eco repete o ultimo chip (sem eco do eco) */
+      if (ultimo_chip >= 0 && ultimo_chip != 46) {
+        avisar("ECO DE CHIP!");
+        usar_chip(ultimo_chip);
+        return;
+      }
+      avisar("ECO SEM CHIP ANTERIOR"); break;
+    case 47: dano_todos(dano, 0);
+      ganhar_moedas(50, j_x, j_y - 70);
+      avisar("+50 MOEDAS DE DADOS!"); break;
   }
+  if (chip != 46) ultimo_chip = chip;
 }
 static void usar_especial(void) {
   if (especial_medidor < 100) { avisar("ESPECIAL AINDA CARREGANDO..."); som(8); return; }
@@ -613,15 +1028,7 @@ static void usar_especial(void) {
   efeito(EF_FLASH, j_x + 30, j_y - 24, PERSONAGENS[jogador].cor2, 16);
   avisar(PERSONAGENS[jogador].especial);
   switch (jogador) {
-    case 0: /* ceifador: raio na coluna da frente */
-      for (int i = 0; i < 8; i++)
-        if (inimigos[i].ativo && inimigos[i].col == j_col + 1)
-          dano_inimigo(i, 160, 1);
-      explodir(centro_x(j_col + 1), centro_y(1) - 30, COR(200, 240, 255), 30);
-      efeito(EF_RAIO, centro_x(j_col + 1), centro_y(1) - 30,
-             COR(210, 245, 255), 20);
-      break;
-    case 1: /* darkness: garras em 2 colunas */
+    case 0: /* darkness: garras em 2 colunas */
       for (int i = 0; i < 8; i++)
         if (inimigos[i].ativo && inimigos[i].col > j_col &&
             inimigos[i].col <= j_col + 2)
@@ -630,18 +1037,18 @@ static void usar_especial(void) {
       efeito(EF_CORTE, centro_x(j_col + 1), centro_y(j_lin) - 22,
              COR(215, 160, 255), 15);
       break;
-    case 2: /* batuta: onda sismica na linha + racha paineis */
+    case 1: /* batuta: onda sismica na linha + racha paineis */
       for (int c = j_col + 1; c < 6; c++)
         if (paineis[c][j_lin] == P_NORMAL) paineis[c][j_lin] = P_RACHADO;
       for (int i = 0; i < 8; i++)
         if (inimigos[i].ativo && inimigos[i].lin == j_lin)
           dano_inimigo(i, 130, 0);
       break;
-    case 3: /* nuscas: apaga e congela todos */
+    case 2: /* nuscas: apaga e congela todos */
       for (int i = 0; i < 8; i++) if (inimigos[i].ativo) {
         inimigos[i].congela = 200; dano_inimigo(i, 70, 0); }
       break;
-    case 4: /* piu: 3 notas guiadas */
+    case 3: /* piu: 3 notas guiadas */
       for (int k = 0; k < 3; k++) {
         int alvo = -1, menor = 9999;
         for (int i = 0; i < 8; i++)
@@ -650,7 +1057,7 @@ static void usar_especial(void) {
         atirar(0, j_col, j_lin, 55, 6, alvo);
       }
       break;
-    case 5: { /* mushi: puxa o mais perto e arremessa */
+    case 4: { /* mushi: puxa o mais perto e arremessa */
       int alvo = -1, dist = 99;
       for (int i = 0; i < 8; i++) if (inimigos[i].ativo) {
         int d = abs(inimigos[i].col - j_col) + abs(inimigos[i].lin - j_lin);
@@ -660,7 +1067,7 @@ static void usar_especial(void) {
         inimigos[alvo].col = j_col + 1; inimigos[alvo].lin = j_lin;
         dano_inimigo(alvo, 150, 1);
       } } break;
-    case 6: { /* alex: ataca pelas costas do mais forte */
+    case 5: { /* alex: ataca pelas costas do mais forte */
       int alvo = -1, maior = -1;
       for (int i = 0; i < 8; i++)
         if (inimigos[i].ativo && inimigos[i].hp > maior) {
@@ -673,8 +1080,9 @@ static void usar_especial(void) {
 
 static void abrir_custom(void) {
   for (int i = 0; i < 5; i++) {
-    mao_chip[i] = rnd_n(12);
-    mao_codigo[i] = rnd_n(6); /* 0..4 = A..E, 5 = * */
+    mao_chip[i] = chip_aleatorio_tem(); /* so chips da sua pasta */
+    /* codigo do proprio chip na maioria das vezes, senao * */
+    mao_codigo[i] = rnd_n(4) == 0 ? 5 : CHIPS[mao_chip[i]].codigo;
     mao_sel[i] = 0;
   }
   mao_cursor = 0; estado = T_CUSTOM; som(7);
@@ -703,6 +1111,32 @@ static void atualizar_luta(Entrada in) {
   if (j_flash > 0) j_flash--;
   if (j_invuln > 0) j_invuln--;
   if (escudo_timer > 0) escudo_timer--;
+  if (reflexo_timer > 0) reflexo_timer--;
+  if (buster_timer > 0) buster_timer--;
+  if (passo_timer > 0) passo_timer--;
+  if (j_lento > 0) j_lento--;
+  if (regen_timer > 0 && --regen_timer % 30 == 0 && j_hp < j_hp_max) j_hp++;
+  /* aliado invocado atira sozinho */
+  if (aliado_timer > 0) {
+    aliado_timer--;
+    if (aliado_timer % 55 == 0 && inimigos_vivos()) {
+      if (aliado_tipo == 1)
+        atirar(0, j_col, j_lin, 25, 6, inimigo_extremo(0));
+      else atirar(0, j_col, j_lin, 30, 3, -1);
+    }
+    if (aliado_timer == 0) aliado_tipo = 0;
+  }
+  /* minas plantadas explodem ao pisar ou no fim do tempo */
+  for (int k = 0; k < 6; k++) if (minas[k].ativo) {
+    int pisou = 0;
+    for (int i = 0; i < 8; i++)
+      if (inimigos[i].ativo && inimigos[i].col == minas[k].col &&
+          inimigos[i].lin == minas[k].lin) pisou = 1;
+    if (pisou || --minas[k].timer <= 0) {
+      dano_cruz(minas[k].col, minas[k].lin, minas[k].dano, 0);
+      som(3); tremor = 4; minas[k].ativo = 0;
+    }
+  }
   if (area_timer > 0 && --area_timer == 0) {
     area_extra = 0;
     if (j_col > 2) j_col = 2;
@@ -728,7 +1162,9 @@ static void atualizar_luta(Entrada in) {
         paineis[j_col][j_lin] = P_BURACO; painel_timer[j_col][j_lin] = 0;
       }
       j_col = nc; j_lin = nl;
-      mover_cd = p->velocidade; j_movendo = 12;
+      mover_cd = passo_timer > 0 ? 3 :
+                 j_lento > 0 ? p->velocidade * 2 : p->velocidade;
+      j_movendo = 12;
       if (paineis[j_col][j_lin] == P_GELO) { /* gelo escorrega */
         int gc = j_col + dc;
         if (gc >= 0 && gc <= limite_col_jogador() && paineis[gc][j_lin] != P_BURACO)
@@ -737,18 +1173,26 @@ static void atualizar_luta(Entrada in) {
       som(0);
       for (int k = 0; k < 6; k++)
         if (itens[k].ativo && itens[k].col == j_col && itens[k].lin == j_lin) {
-          itens[k].ativo = 0;
           if (itens[k].chip < 0) {
+            itens[k].ativo = 0;
             j_hp += 30; if (j_hp > j_hp_max) j_hp = j_hp_max;
             numero_flutuante(j_x, j_y - 56, 30, COR(130, 255, 160));
             efeito(EF_CRUZ, j_x, j_y - 16, COR(140, 255, 170), 28);
             avisar("FRAGMENTO +30 HP");
+          } else if (!chip_tem(itens[k].chip)) {
+            chip_dar(itens[k].chip); salvar();
+            char buf[64];
+            snprintf(buf, sizeof buf, "CHIP NOVO: %s!", CHIPS[itens[k].chip].nome);
+            avisar(buf);
+            if (fila_n < 5) fila_chips[fila_n++] = itens[k].chip;
+            itens[k].ativo = 0;
           } else if (fila_n < 5) {
             fila_chips[fila_n++] = itens[k].chip;
-            char buf[48];
+            char buf[64];
             snprintf(buf, sizeof buf, "CHIP %s! APERTE A", CHIPS[itens[k].chip].nome);
             avisar(buf);
-          }
+            itens[k].ativo = 0;
+          } else avisar("FILA CHEIA! USE UM CHIP (A)");
           som(7);
         }
     }
@@ -763,11 +1207,12 @@ static void atualizar_luta(Entrada in) {
   } else if (carregando) {
     carregando = 0;
     if (tiro_cd == 0) {
+      int mult = buster_timer > 0 ? 2 : 1;
       if (carga >= p->carga_tempo) {
-        atirar(0, j_col, j_lin, p->carga_dano, 2, -1); /* perfura */
+        atirar(0, j_col, j_lin, p->carga_dano * mult, 2, -1); /* perfura */
         som(6);
       } else {
-        atirar(0, j_col, j_lin, p->buster, 0, -1);
+        atirar(0, j_col, j_lin, p->buster * mult, 0, -1);
         som(1);
       }
       tiro_cd = 9; j_ataque = 9;
@@ -811,15 +1256,25 @@ static void atualizar_luta(Entrada in) {
   } else if (etapa == 1 && abatidos_v >= cota_virus && !inimigos_vivos() &&
              !modo_infinito) {
     pontuacao += 1000 * fase;
-    if (fase >= 5) {
+    /* bonus de fase: moedas extras, dobrado sem tomar dano */
+    ultimo_bonus = 40 * fase + (dano_na_fase ? 0 : 60 + 40 * fase);
+    ganhar_moedas(ultimo_bonus, j_x, j_y - 80);
+    if (fase >= TOTAL_FASES) {
       vitoria = 1; fim_timer = 0; estado = T_FIM;
       if (pontuacao > recorde) recorde = pontuacao;
-      fase_liberada = 5; salvar(); musica_pedida = 0;
+      fase_liberada = TOTAL_FASES; salvar(); musica_pedida = 0;
     } else {
       if (fase + 1 > fase_liberada) fase_liberada = fase + 1;
       salvar();
       j_hp += j_hp_max / 3; if (j_hp > j_hp_max) j_hp = j_hp_max;
-      iniciar_fase(fase + 1);
+      /* entre fases: loja de chips com as moedas ganhas */
+      loja_volta = T_LUTA; loja_proxima_fase = fase + 1;
+      loja_confirmando = 0; estado = T_LOJA; musica_pedida = 0;
+      snprintf(loja_msg, sizeof loja_msg,
+               dano_na_fase ? "FASE %d COMPLETA! BÔNUS +%d MOEDAS"
+                            : "SEM DANO! BÔNUS +%d MOEDAS",
+               fase, ultimo_bonus);
+      loja_msg_timer = 9999;
     }
     return;
   }
@@ -834,6 +1289,10 @@ static void atualizar_luta(Entrada in) {
     if (paineis[e->col][e->lin] == P_LAVA && quadro % 60 == 0 &&
         e->tipo != E_FANTASMA && e->tipo != E_SOMBRA)
       dano_inimigo(i, 6, 0);
+    if (e->veneno > 0 && --e->veneno % 45 == 0 && e->veneno > 0) {
+      dano_inimigo_ex(i, 8, 1, 1); /* veneno corroi aos poucos */
+      if (!e->ativo) continue;
+    }
     if (e->congela > 0) { e->congela--; continue; }
     if (--e->timer > 0) continue;
     switch (e->tipo) {
@@ -889,6 +1348,42 @@ static void atualizar_luta(Entrada in) {
         }
         e->timer = 140;
         } break;
+      case E_ARANHA: { /* aranha de dados: anda na diagonal e joga teia */
+        if (e->lin != j_lin) e->lin += j_lin > e->lin ? 1 : -1;
+        else if (e->col > 3) e->col--;
+        if (e->lin == j_lin) atirar(1, e->col, e->lin, 10, 12, -1);
+        e->timer = 80;
+        } break;
+      case E_EXPLOSIVO: { /* bomba viva: avanca e explode perto */
+        if (e->lin != j_lin) e->lin += j_lin > e->lin ? 1 : -1;
+        if (e->col > j_col + 1) e->col--;
+        e->estado++;
+        if ((e->col <= j_col + 1 && e->lin == j_lin) || e->estado >= 5) {
+          e->ativo = 0; abatidos_v++; /* explodiu: sem recompensa */
+          explodir(e->x, e->y - 18, COR(255, 150, 60), 30);
+          efeito(EF_FLASH, e->x, e->y - 18, COR(255, 190, 90), 16);
+          tremor = 7; som(3);
+          if (abs(e->col - j_col) + abs(e->lin - j_lin) <= 2)
+            dano_jogador(35);
+          avisar("A BOMBA VIVA EXPLODIU!");
+        }
+        e->timer = 62;
+        } break;
+      case E_LADRAO: { /* ladrao: fica longe, joga moeda que rouba */
+        e->col = 5;
+        e->lin = rnd_n(3);
+        atirar(1, e->col, j_lin, 15, 13, -1);
+        e->timer = 105;
+        } break;
+      case E_INVOCADOR: { /* invocador: teleporta e chama fantasmas */
+        e->col = 4 + rnd_n(2); e->lin = rnd_n(3);
+        explodir(e->x, e->y - 20, COR(190, 120, 255), 14);
+        if (inimigos_vivos() < 4 && rnd_n(3) != 0) {
+          nascer_tipo(E_FANTASMA);
+          avisar("O INVOCADOR CHAMOU UM FANTASMA!");
+        } else atirar(1, e->col, j_lin, 24, 3, -1);
+        e->timer = 150;
+        } break;
       case E_REI: {
         int golpe = rnd_n(3);
         if (golpe == 0) { atirar(1, e->col, j_lin, 30, 3, -1); }
@@ -923,7 +1418,8 @@ static void atualizar_luta(Entrada in) {
         if (t->dono == 0)
           for (int k = 0; k < 8; k++)
             if (inimigos[k].ativo &&
-                abs(inimigos[k].col - bc) + abs(inimigos[k].lin - t->lin) <= 1)
+                abs(inimigos[k].col - bc) + abs(inimigos[k].lin - t->lin) <=
+                    (t->efeito == 5 ? 2 : 1))
               dano_inimigo(k, t->dano, 0);
         explodir(t->x, centro_y(t->lin) - 8, COR(255, 170, 70), 18);
         som(3);
@@ -937,11 +1433,26 @@ static void atualizar_luta(Entrada in) {
         if (fabsf(t->x - e->x) < 20 && fabsf(t->y - (e->y - 20)) < 26) {
           int lamina = t->tipo == 2 && jogador != 3 && jogador != 4;
           dano_inimigo(k, t->dano, lamina);
+          if (e->ativo && t->efeito == 1) e->congela = 150;
+          if (e->ativo && t->efeito == 2 && e->col < 5) e->col++;
+          if (t->efeito == 3) paineis[e->col][e->lin] = P_LAVA;
+          if (e->ativo && t->efeito == 4) e->veneno = 360;
           if (t->tipo != 2 && t->tipo != 5) t->ativo = 0; /* carga/fogo perfuram */
           break;
         }
       }
     } else if (fabsf(t->x - j_x) < 17 && fabsf(t->y - (j_y - 20)) < 26) {
+      if (t->tipo == 12 && j_invuln == 0 && escudo_timer == 0) {
+        j_lento = 300; avisar("TEIA! VOCÊ FICOU LENTO");
+      }
+      if (t->tipo == 13 && j_invuln == 0 && escudo_timer == 0 &&
+          moedas > 0) {
+        int roubo = moedas < 25 ? moedas : 25;
+        moedas -= roubo;
+        char buf[48];
+        snprintf(buf, sizeof buf, "O LADRÃO ROUBOU %d MOEDAS!", roubo);
+        avisar(buf);
+      }
       dano_jogador(t->dano);
       t->ativo = 0;
     }
@@ -983,59 +1494,124 @@ static void atualizar_luta(Entrada in) {
 
 /* ---------- desenho detalhado estilo GBA (tudo por codigo) ---------- */
 static void fundo_rede(void) {
-  /* ceu da rede: degrade profundo com brilho no horizonte */
-  ret_grad(0, 0, FB_W, FB_H, COR(6, 10, 38), COR(16, 26, 78));
-  elipse(200, 118, 230, 46, COR(15, 30, 80));
-  elipse(200, 112, 170, 34, COR(19, 40, 98));
-  /* grade distante em perspectiva */
+  const Cenario *cen = &CENARIOS[cenario_atual()];
+  int ci = cenario_atual();
+  /* ceu da rede na paleta do cenario */
+  ret_grad(0, 0, FB_W, FB_H, cen->topo, cen->base);
+  elipse(200, 118, 230, 46, escurecer(cen->brilho, 14));
+  elipse(200, 112, 170, 34, cen->brilho);
   for (int i = -6; i <= 6; i++)
-    linha(200 + i * 18, 96, 200 + i * 62, 240, COR(22, 44, 96));
+    linha(200 + i * 18, 96, 200 + i * 62, 240, escurecer(cen->brilho, 6));
   for (int i = 0; i < 5; i++) {
     int y = 100 + i * i * 6 + i * 8;
-    ret_alpha(0, y, FB_W, 1, COR(50, 110, 190), 60);
+    ret_alpha(0, y, FB_W, 1, cen->circuito, 60);
   }
-  /* trilhas de circuito ortogonais com nos (fixas, sem corte feio) */
+  /* decoracao propria de cada cenario, atras da arena */
+  if (ci == 1) { /* fornalha: chamas e brasas */
+    for (int i = 0; i < 7; i++) {
+      int x = 24 + i * 58, f = (quadro / 6 + i) % 3;
+      triangulo(x, 100, x + 12, 66 - f * 5, x + 24, 100, COR(200, 70, 26));
+      triangulo(x + 6, 100, x + 12, 78 - f * 4, x + 18, 100,
+                COR(255, 160, 60));
+    }
+  } else if (ci == 2) { /* lago congelado: cristais de gelo */
+    for (int i = 0; i < 6; i++) {
+      int x = 30 + i * 66;
+      triangulo(x, 100, x + 10, 58 - (i % 3) * 8, x + 20, 100,
+                COR(150, 220, 250));
+      triangulo(x + 6, 100, x + 10, 70, x + 15, 100, COR(225, 248, 255));
+    }
+  } else if (ci == 3) { /* floresta de circuitos: arvores de dados */
+    for (int i = 0; i < 6; i++) {
+      int x = 34 + i * 66;
+      ret(x + 8, 76, 5, 26, COR(24, 70, 44));
+      circ(x + 10, 62, 17, COR(20, 96, 54));
+      circ(x, 72, 11, COR(26, 120, 66));
+      circ(x + 20, 72, 11, COR(16, 80, 46));
+      circ(x + 10, 58, 3, COR(150, 255, 190));
+      circ(x + 2, 70, 2, COR(120, 240, 170));
+    }
+  } else if (ci == 4) { /* cemiterio digital: lapides e lua */
+    circ(348, 34, 17, COR(238, 232, 255));
+    circ(340, 30, 14, cen->base);
+    for (int i = 0; i < 6; i++) {
+      int x = 26 + i * 64, h = 24 + (i % 3) * 7;
+      ret(x, 100 - h, 22, h, COR(96, 92, 140));
+      circ(x + 11, 100 - h, 11, COR(96, 92, 140));
+      ret(x + 9, 100 - h + 6, 4, 12, COR(60, 56, 96));
+      ret(x + 5, 100 - h + 10, 12, 4, COR(60, 56, 96));
+    }
+  } else if (ci == 5) { /* porto neon: guindaste e conteineres */
+    ret(38, 46, 6, 56, COR(60, 30, 84));
+    ret(38, 46, 150, 6, COR(60, 30, 84));
+    linha(170, 52, 170, 72, COR(255, 160, 225));
+    ret(152, 72, 36, 18, COR(200, 60, 150));
+    ret(152, 72, 36, 4, COR(255, 140, 210));
+    for (int i = 0; i < 3; i++) {
+      ret(238 + i * 52, 82 - (i % 2) * 18, 48, 18,
+          i % 2 ? COR(40, 150, 190) : COR(190, 60, 160));
+      ret(238 + i * 52, 82 - (i % 2) * 18, 48, 4, COR(255, 220, 245));
+    }
+    for (int i = 0; i < 5; i++)
+      circ(60 + i * 70, 48 + (i % 2) * 16, 3,
+           (quadro / 16 + i) % 2 ? COR(255, 220, 120) : COR(255, 120, 200));
+  } else if (ci == 6) { /* deserto de silicio: dunas, sol e cactos */
+    circ(26, 72, 15, COR(255, 214, 110));
+    circ(26, 72, 11, COR(255, 236, 170));
+    elipse(90, 104, 130, 22, COR(150, 104, 44));
+    elipse(320, 106, 150, 26, COR(128, 88, 36));
+    for (int i = 0; i < 4; i++) {
+      int x = 120 + i * 72;
+      ret(x, 66, 8, 34, COR(44, 130, 74));
+      ret(x - 9, 76, 6, 14, COR(44, 130, 74));
+      ret(x + 11, 72, 6, 16, COR(38, 112, 64));
+      circ(x + 4, 64, 3, COR(255, 160, 200));
+    }
+  } else if (ci == 7) { /* trono do rei: pilares e coroa gigante */
+    for (int i = 0; i < 4; i++) {
+      int x = 22 + i * 104;
+      ret(x, 34, 16, 68, COR(66, 42, 104));
+      ret(x - 3, 28, 22, 8, COR(214, 158, 32));
+      ret(x - 3, 96, 22, 6, COR(214, 158, 32));
+    }
+    ret(168, 80, 64, 14, COR(214, 158, 32));
+    for (int i = -1; i <= 1; i++) {
+      triangulo(200 + i * 24 - 10, 80, 200 + i * 24, 54,
+                200 + i * 24 + 10, 80, COR(255, 200, 50));
+      circ(200 + i * 24, 86, 4, i == 0 ? COR(230, 60, 90)
+                                       : COR(80, 200, 255));
+    }
+  }
+  /* trilhas de circuito ortogonais com nos */
   for (int i = 0; i < 16; i++) {
     int x = (i * 83 + 17) % 350;
     int y = 8 + (i * 29) % 84;
     int comp = 26 + (i * 37) % 44;
-    ret_alpha(x, y, comp, 2, COR(40, 110, 190), 130);
-    ret_alpha(x + comp, y, 2, 10 + (i % 3) * 6, COR(40, 110, 190), 130);
-    circ(x, y + 1, 3, COR(24, 60, 120));
-    circ(x, y + 1, 2, COR(110, 225, 255));
-    if ((quadro / 20 + i) % 4 == 0)
-      circ(x + comp, y + 1, 2, COR(190, 245, 255));
+    ret_alpha(x, y, comp, 2, cen->circuito, 110);
+    ret_alpha(x + comp, y, 2, 10 + (i % 3) * 6, cen->circuito, 110);
+    circ(x, y + 1, 3, escurecer(cen->circuito, 60));
+    circ(x, y + 1, 2, clarear(cen->chuva, 30));
+    if ((quadro / 20 + i) % 4 == 0) circ(x + comp, y + 1, 2, cen->chuva);
   }
   /* chuva de dados caindo atras da arena */
   for (int i = 0; i < 22; i++) {
     int x = 8 + i * 18 + (i % 3) * 4;
     int vel = 1 + (i % 3);
     int y = (quadro * vel + i * 61) % 280 - 30;
-    ret_alpha(x, y, 2, 9, COR(90, 210, 255), 70);
-    ret_alpha(x, y + 9, 2, 3, COR(190, 245, 255), 130);
+    ret_alpha(x, y, 2, 9, cen->chuva, 60);
+    ret_alpha(x, y + 9, 2, 3, clarear(cen->chuva, 50), 120);
   }
-  /* estrelas de dados piscando */
   for (int i = 0; i < 34; i++) {
     int x = (i * 97 + 31) % FB_W, y = (i * 53 + 7) % 96;
-    if ((quadro / 24 + i) % 3) px(x, y, COR(170, 225, 255));
-    else estrela4(x, y, 2, COR(220, 245, 255));
-  }
-  /* hexagono decorativo translucido no canto */
-  for (int a = 0; a < 6; a++) {
-    float r1 = a * 3.14159f / 3.0f, r2 = (a + 1) * 3.14159f / 3.0f;
-    linha(368 + (int)(cosf(r1) * 26), 34 + (int)(sinf(r1) * 26),
-          368 + (int)(cosf(r2) * 26), 34 + (int)(sinf(r2) * 26),
-          COR(36, 84, 150));
-    linha(30 + (int)(cosf(r1) * 20), 210 + (int)(sinf(r1) * 20),
-          30 + (int)(cosf(r2) * 20), 210 + (int)(sinf(r2) * 20),
-          COR(30, 70, 130));
+    if ((quadro / 24 + i) % 3) px(x, y, cen->chuva);
+    else estrela4(x, y, 2, clarear(cen->chuva, 60));
   }
 }
 static void desenhar_paineis(void) {
   for (int c = 0; c < 6; c++) for (int l = 0; l < 3; l++) {
     int x = painel_x(c), y = painel_y(l);
     int meu = c <= limite_col_jogador();
-    int roubado = area_extra && c == 3;
+    int roubado = area_extra && c > 2 && c <= limite_col_jogador();
     uint32_t base = meu ? COR(38, 104, 216) : COR(206, 54, 66);
     uint32_t claro = meu ? COR(120, 198, 255) : COR(255, 140, 140);
     uint32_t escuro = meu ? COR(20, 56, 140) : COR(128, 28, 44);
@@ -1120,7 +1696,7 @@ static void sombra(float x, float y, int r) {
    Cel-shading chapado de 2-3 tons (base, sombra a direita, luz a
    esquerda) e contorno limpo - sem degrade borrado. Identidade de cada
    amigo preservada: cabelao roxo/garras, barba, oculos, bone, faixa
-   de judo, bandana, capuz/foice. Pes em (x,y). */
+   de judo e bandana. Pes em (x,y). */
 static void trap(int cx, int y_topo, int meia_topo, int y_base,
                  int meia_base, uint32_t c) {
   int alt = y_base - y_topo;
@@ -1179,18 +1755,18 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
   uint32_t cabelo = flash ? COR(255, 255, 255) : p->cabelo;
   uint32_t branco = flash ? COR(255, 255, 255) : COR(238, 242, 252);
   uint32_t cont = COR(18, 14, 40);
-  static const uint32_t IRIS[7] = {
-    COR(70, 170, 255), COR(165, 70, 240), COR(150, 90, 40),
+  static const uint32_t IRIS[6] = {
+    COR(165, 70, 240), COR(150, 90, 40),
     COR(40, 190, 110), COR(60, 120, 255), COR(120, 70, 40),
     COR(80, 190, 255)};
   uint32_t iris = flash ? COR(200, 200, 210) : IRIS[id];
-  int largo = (id == 2 || id == 5) ? 2 : 0; /* Batuta/Mushi mais largos;
+  int largo = (id == 1 || id == 4) ? 2 : 0; /* Batuta/Mushi mais largos;
                                                Darkness sempre magrinho */
   int passo = (j_movendo > 0) ? (quadro / 5) % 2 : 0;
   sombra(fx, fy + 2, 15 * s);
 
   /* ---- atras: cabelao, capuz, cauda da bandana/faixa ---- */
-  if (id == 1) { /* cabelao roxo cacheado ate a cintura */
+  if (id == 0) { /* cabelao roxo cacheado ate a cintura */
     for (int i = 0; i < 6; i++) {
       int cy = y - (52 - i * 6) * s;
       int ox = (i % 2) ? 2 : -1;
@@ -1201,19 +1777,15 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
       circ(x + (11 - ox) * s, cy, 4 * s, escurecer(cabelo, 22));
     }
   }
-  if (id == 6) { /* caudas da bandana ao vento */
+  if (id == 5) { /* caudas da bandana ao vento */
     triangulo(x - 10 * s, y - 52 * s, x - 20 * s, y - 40 * s,
               x - 9 * s, y - 42 * s, escurecer(cor2, 34));
     triangulo(x - 9 * s, y - 50 * s, x - 17 * s, y - 32 * s,
               x - 7 * s, y - 40 * s, cor2);
   }
-  if (id == 5) { /* ponta da faixa de judo */
+  if (id == 4) { /* ponta da faixa de judo */
     triangulo(x - 10 * s, y - 52 * s, x - 17 * s, y - 38 * s,
               x - 7 * s, y - 42 * s, branco);
-  }
-  if (id == 0) { /* capa curta do Ceifador */
-    triangulo(x - 8 * s, y - 36 * s, x - 18 * s, y - 8 * s,
-              x - 3 * s, y - 12 * s, escurecer(cor, 30));
   }
 
   /* ---- pernas finas + botas grandes estilo NetNavi ---- */
@@ -1255,7 +1827,7 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
   circ(x, y - 34 * s, 4 * s, branco);
   losango(x, y - 34 * s, 3 * s, cor2);
   px(x - s, y - 36 * s, COR(255, 255, 255));
-  if (id == 5) { /* kimono cruzado do Mushi por cima da placa */
+  if (id == 4) { /* kimono cruzado do Mushi por cima da placa */
     linha_grossa(x - 9 * s, y - 38 * s, x + 8 * s, y - 25 * s, branco);
     linha_grossa(x + 9 * s, y - 38 * s, x - 8 * s, y - 25 * s,
                  escurecer(branco, 26));
@@ -1263,7 +1835,7 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
     circ(x, y - 33 * s, 3 * s, cor);
     losango(x, y - 33 * s, 2 * s, branco);
   }
-  if (id == 3) { /* trilhas de circuito no abdomen do Nuscas */
+  if (id == 2) { /* trilhas de circuito no abdomen do Nuscas */
     linha(x - 6 * s, y - 26 * s, x - 2 * s, y - 26 * s, cor2);
     linha(x + 2 * s, y - 24 * s, x + 6 * s, y - 24 * s, cor2);
     circ(x - 6 * s, y - 26 * s, 2 * s, cor2);
@@ -1295,22 +1867,7 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
   int avanco = ataque ? 5 * s : 0;
   membro(x + (12 + largo) * s, y - 35 * s, x + (15 + largo) * s + avanco,
          y - 27 * s, 3 * s, cor, cont);
-  if (id == 0) { /* foice grande do Ceifador */
-    int topo_x = x + (ataque ? 27 : 20) * s;
-    int topo_y = y - (ataque ? 34 : 46) * s;
-    linha_grossa(x + 11 * s, y - 4 * s, topo_x, topo_y, COR(70, 48, 34));
-    linha(x + 11 * s, y - 5 * s, topo_x, topo_y - s, COR(168, 124, 82));
-    circ(x + 16 * s + avanco, y - 22 * s, 4 * s, cont);
-    circ(x + 16 * s + avanco, y - 22 * s, 3 * s, pele);
-    /* lamina crescente */
-    triangulo(topo_x, topo_y, topo_x + 17 * s, topo_y + 6 * s,
-              topo_x + 5 * s, topo_y + 10 * s, COR(196, 232, 255));
-    triangulo(topo_x + 2 * s, topo_y + 2 * s, topo_x + 14 * s,
-              topo_y + 3 * s, topo_x + 6 * s, topo_y + 8 * s,
-              COR(140, 196, 242));
-    linha(topo_x, topo_y, topo_x + 17 * s, topo_y + 6 * s, COR(255, 255, 255));
-    losango(topo_x + 1 * s, topo_y + 3 * s, 2 * s, cor2);
-  } else if (id == 1) { /* garras longas do Darkness */
+  if (id == 0) { /* garras longas do Darkness */
     circ(x + 16 * s + avanco, y - 25 * s, 5 * s, cont);
     circ(x + 16 * s + avanco, y - 25 * s, 4 * s, pele);
     circ(x + 14 * s + avanco, y - 27 * s, 2 * s, clarear(pele, 26));
@@ -1320,7 +1877,7 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
       linha_grossa(bx, by, px2, py2, COR(140, 84, 220));
       linha(bx, by - s, px2, py2 - s, COR(246, 238, 255));
     }
-  } else if (id == 2) { /* punho sismico gigante do Batuta */
+  } else if (id == 1) { /* punho sismico gigante do Batuta */
     circ(x + 19 * s + avanco, y - 27 * s, 9 * s, cont);
     circ(x + 19 * s + avanco, y - 27 * s, 8 * s, cor2);
     circ(x + 16 * s + avanco, y - 31 * s, 3 * s, clarear(cor2, 60));
@@ -1330,7 +1887,7 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
       linha(x + (22 + i * 3) * s + avanco, y - 33 * s,
             x + (22 + i * 3) * s + avanco, y - 22 * s, escurecer(cor2, 66));
     ret(x + 13 * s + avanco, y - 32 * s, 4 * s, 10 * s, branco);
-  } else if (id == 5) { /* palma aberta de judo do Mushi */
+  } else if (id == 4) { /* palma aberta de judo do Mushi */
     triangulo(x + 11 * s, y - 36 * s, x + 19 * s + avanco, y - 25 * s,
               x + 10 * s, y - 21 * s, branco);
     circ(x + 20 * s + avanco, y - 26 * s, 5 * s, cont);
@@ -1338,7 +1895,7 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
     for (int i = 0; i < 3; i++)
       linha_grossa(x + 23 * s + avanco, y - (30 - i * 4) * s,
                    x + 28 * s + avanco, y - (31 - i * 4) * s, pele);
-  } else if (id == 6) { /* lamina sombra do Alex */
+  } else if (id == 5) { /* lamina sombra do Alex */
     circ(x + 16 * s + avanco, y - 25 * s, 4 * s, cont);
     circ(x + 16 * s + avanco, y - 25 * s, 3 * s, pele);
     triangulo(x + 17 * s + avanco, y - 29 * s, x + 34 * s + avanco,
@@ -1360,8 +1917,8 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
     ret(bx + 15 * s, y - 32 * s, 5 * s, 9 * s, COR(34, 34, 60));
     circ(bx + 19 * s, y - 27 * s, 3 * s, COR(110, 228, 255));
     circ(bx + 19 * s, y - 27 * s, 1 * s, COR(255, 255, 255));
-    if (id == 4) estrela4(bx + 7 * s, y - 27 * s, 3 * s, cor2);
-    if (id == 3) { /* antena com faisca do Nuscas */
+    if (id == 3) estrela4(bx + 7 * s, y - 27 * s, 3 * s, cor2);
+    if (id == 2) { /* antena com faisca do Nuscas */
       linha(bx + 6 * s, y - 34 * s, bx + 3 * s, y - 42 * s, cont);
       estrela4(bx + 3 * s, y - 44 * s, 3 * s, COR(190, 255, 200));
     }
@@ -1391,8 +1948,8 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
   elipse(x + 7 * s, cab_y + 3 * s, 4 * s, 7 * s, escurecer(pele, 20));
   elipse(x - 5 * s, cab_y + 6 * s, 3 * s, 2 * s, COR(255, 176, 168));
   /* olhos grandes (rosto 3/4 virado para a direita) */
-  olho_anime(x - 1 * s, cab_y - 3 * s, iris, id == 1);
-  olho_anime(x + 6 * s, cab_y - 3 * s, iris, id == 1);
+  olho_anime(x - 1 * s, cab_y - 3 * s, iris, id == 0);
+  olho_anime(x + 6 * s, cab_y - 3 * s, iris, id == 0);
   px(x + 5 * s, cab_y + 5 * s, escurecer(pele, 70));      /* nariz */
   ret(x + 2 * s, cab_y + 8 * s, 5 * s, s, COR(146, 78, 72)); /* boca */
   px(x + 7 * s, cab_y + 7 * s, COR(146, 78, 72));
@@ -1402,19 +1959,7 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
   circ(x - 11 * s, cab_y + 1 * s, 3 * s, cor2);
   circ(x - 11 * s, cab_y + 1 * s, 1 * s, branco);
 
-  if (id == 0) { /* capuz pontudo com gema do Ceifador */
-    triangulo(x - 12 * s, cab_y - 4 * s, x - 2 * s, cab_y - 17 * s,
-              x + 12 * s, cab_y - 4 * s, cont);
-    triangulo(x - 11 * s, cab_y - 4 * s, x - 2 * s, cab_y - 16 * s,
-              x + 11 * s, cab_y - 4 * s, cor);
-    triangulo(x - 11 * s, cab_y - 4 * s, x - 2 * s, cab_y - 16 * s,
-              x - 1 * s, cab_y - 4 * s, clarear(cor, 34));
-    ret(x - 13 * s, cab_y - 5 * s, 5 * s, 17 * s, escurecer(cor, 16));
-    ret(x + 9 * s, cab_y - 5 * s, 4 * s, 13 * s, escurecer(cor, 26));
-    ret(x - 11 * s, cab_y - 6 * s, 22 * s, 2 * s, cor2);
-    losango(x, cab_y - 11 * s, 3 * s, cor2);
-    px(x - s, cab_y - 12 * s, COR(255, 255, 255));
-  } else if (id == 1) { /* franja cacheada roxa + bigode/cavanhaque */
+  if (id == 0) { /* franja cacheada roxa + bigode/cavanhaque */
     for (int i = 0; i < 5; i++) {
       int cx2 = x + (-9 + i * 5) * s;
       circ(cx2, cab_y - 9 * s, 5 * s, cont);
@@ -1426,7 +1971,7 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
     ret(x + 1 * s, cab_y + 6 * s, 9 * s, 2 * s, cabelo);   /* bigode */
     triangulo(x + 2 * s, cab_y + 9 * s, x + 6 * s, cab_y + 15 * s,
               x + 10 * s, cab_y + 9 * s, cabelo);          /* cavanhaque */
-  } else if (id == 2) { /* cabelo curto + barba cheia do Batuta */
+  } else if (id == 1) { /* cabelo curto + barba cheia do Batuta */
     elipse(x, cab_y - 10 * s, 11 * s, 5 * s, cabelo);
     elipse(x - 4 * s, cab_y - 12 * s, 6 * s, 3 * s, clarear(cabelo, 42));
     ret(x - 12 * s, cab_y - 7 * s, 4 * s, 9 * s, cabelo);
@@ -1436,7 +1981,7 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
             cab_y + 13 * s, clarear(cabelo, 44));
     ret(x + 2 * s, cab_y + 7 * s, 6 * s, 2 * s, cabelo);   /* bigode */
     ret(x + 3 * s, cab_y + 9 * s, 4 * s, s, COR(190, 128, 106));
-  } else if (id == 3) { /* cabelo espetado + oculos do Nuscas */
+  } else if (id == 2) { /* cabelo espetado + oculos do Nuscas */
     for (int i = 0; i < 5; i++) {
       int bx2 = x + (-10 + i * 5) * s;
       triangulo(bx2, cab_y - 6 * s, bx2 + 3 * s,
@@ -1450,7 +1995,7 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
     ret(x + 4 * s, cab_y - 3 * s, 2 * s, s, COR(26, 70, 46));
     linha(x - 3 * s, cab_y - 3 * s, x - 11 * s, cab_y - 2 * s,
           COR(26, 70, 46));
-  } else if (id == 4) { /* bone-capacete + fones do Piu */
+  } else if (id == 3) { /* bone-capacete + fones do Piu */
     elipse(x, cab_y - 7 * s, 12 * s, 7 * s, cor);
     elipse(x - 4 * s, cab_y - 10 * s, 7 * s, 3 * s, clarear(cor, 54));
     ret(x - 12 * s, cab_y - 8 * s, 24 * s, 2 * s, cor2);
@@ -1461,7 +2006,7 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
     circ(x - 12 * s, cab_y + 1 * s, 4 * s, COR(38, 38, 58));
     circ(x - 12 * s, cab_y + 1 * s, 2 * s, cor2);
     ret(x - 13 * s, cab_y - 9 * s, 3 * s, 8 * s, COR(38, 38, 58));
-  } else if (id == 5) { /* faixa de judo + bigode do Mushi */
+  } else if (id == 4) { /* faixa de judo + bigode do Mushi */
     elipse(x, cab_y - 10 * s, 11 * s, 4 * s, cabelo);
     ret(x - 12 * s, cab_y - 9 * s, 24 * s, 6 * s, branco);
     ret(x - 12 * s, cab_y - 9 * s, 24 * s, 2 * s, COR(255, 255, 255));
@@ -1472,7 +2017,7 @@ static void desenhar_personagem(int id, float fx, float fy, int escala,
     triangulo(x + 10 * s, cab_y + 6 * s, x + 5 * s, cab_y + 7 * s,
               x + 10 * s, cab_y + 9 * s, cabelo);
     ret(x + 3 * s, cab_y + 9 * s, 4 * s, s, COR(170, 104, 88));
-  } else if (id == 6) { /* bandana + barba do Alex */
+  } else if (id == 5) { /* bandana + barba do Alex */
     elipse(x, cab_y - 8 * s, 12 * s, 6 * s, cor2);
     elipse(x - 4 * s, cab_y - 11 * s, 7 * s, 3 * s, clarear(cor2, 52));
     ret(x - 12 * s, cab_y - 7 * s, 24 * s, 3 * s, escurecer(cor2, 30));
@@ -1540,7 +2085,8 @@ static void desenhar_fantasma(int x, int y, int r, uint32_t corpo,
 static void desenhar_inimigo(Inimigo *e) {
   int x = (int)e->x, y = (int)e->y;
   int flutua = (e->tipo == E_FANTASMA || e->tipo == E_SOMBRA ||
-                e->tipo == E_CURANDEIRO || e->tipo == E_REI)
+                e->tipo == E_CURANDEIRO || e->tipo == E_REI ||
+                e->tipo == E_INVOCADOR)
                ? (int)(sinf(quadro * 0.09f + e->col * 1.3f) * 3) : 0;
   y += flutua;
   sombra(e->x, centro_y(e->lin) + 2, e->tipo == E_REI ? 21 : 13);
@@ -1676,6 +2222,96 @@ static void desenhar_inimigo(Inimigo *e) {
       elipse(x + 8, y - 34, 3, 2, COR(255, 160, 200));
       if ((quadro / 14) % 2) estrela4(x + 14, y - 40, 3, COR(255, 240, 180));
       } break;
+    case E_ARANHA: { /* aranha de dados roxa, 8 patas */
+      uint32_t corpo = e->flash ? COR(255, 150, 150) : COR(120, 60, 180);
+      for (int k = 0; k < 4; k++) {
+        int dobra = (quadro / 5 + k) % 2 ? 3 : 0;
+        linha_grossa(x - 8, y - 16 + k * 4, x - 20, y - 24 + k * 7 + dobra,
+                     COR(70, 36, 110));
+        linha_grossa(x + 8, y - 16 + k * 4, x + 20, y - 24 + k * 7 - dobra,
+                     COR(70, 36, 110));
+      }
+      elipse(x, y - 14, 14, 11, cont);
+      elipse(x, y - 15, 13, 10, corpo);
+      elipse(x - 4, y - 19, 6, 4, clarear(corpo, 40));
+      circ(x - 10, y - 22, 8, cont);
+      circ(x - 10, y - 22, 7, escurecer(corpo, 24));
+      circ(x - 13, y - 24, 3, COR(255, 80, 90));
+      circ(x - 7, y - 25, 3, COR(255, 80, 90));
+      circ(x - 13, y - 18, 2, COR(255, 160, 170));
+      circ(x - 7, y - 19, 2, COR(255, 160, 170));
+      px(x - 14, y - 25, COR(255, 255, 255));
+      triangulo(x - 16, y - 16, x - 12, y - 16, x - 14, y - 11,
+                COR(245, 245, 255)); /* presa */
+      losango(x + 4, y - 16, 4, COR(255, 120, 200));
+      } break;
+    case E_EXPLOSIVO: { /* bomba viva vermelha piscando */
+      int pisca = e->estado >= 3 ? (quadro / 3) % 2 : (quadro / 8) % 2;
+      uint32_t corpo = e->flash || pisca ? COR(255, 120, 90)
+                                          : COR(215, 55, 55);
+      circ(x, y - 17, 15, cont);
+      circ(x, y - 17, 14, corpo);
+      elipse(x - 5, y - 23, 5, 7, clarear(corpo, 46));
+      ret(x - 5, y - 35, 10, 6, cont);
+      ret(x - 4, y - 34, 8, 4, COR(170, 170, 190));
+      linha(x, y - 35, x + 6, y - 43, COR(190, 150, 90));
+      estrela4(x + 7, y - 44, 3 + (quadro / 2) % 3, COR(255, 220, 90));
+      circ(x - 5, y - 19, 4, COR(255, 255, 255));
+      circ(x + 5, y - 19, 4, COR(255, 255, 255));
+      circ(x - 6, y - 19, 2, COR(30, 20, 30));
+      circ(x + 4, y - 19, 2, COR(30, 20, 30));
+      linha_grossa(x - 9, y - 26, x - 2, y - 23, COR(60, 20, 30));
+      linha_grossa(x + 9, y - 26, x + 2, y - 23, COR(60, 20, 30));
+      elipse(x, y - 10, 5, 3, COR(90, 25, 35)); /* boca de susto */
+      ret(x - 11, y - 4, 7, 4, cont); ret(x + 5, y - 4, 7, 4, cont);
+      if (pisca) circ_contorno(x, y - 17, 19, COR(255, 190, 90));
+      } break;
+    case E_LADRAO: { /* ladrao de moedas: mascara e saco de moedas */
+      uint32_t roupa = e->flash ? COR(255, 150, 150) : COR(44, 130, 90);
+      ret(x - 9, y - 26, 18, 22, cont);
+      ret_grad(x - 8, y - 25, 16, 20, clarear(roupa, 30),
+               escurecer(roupa, 36));
+      ret(x - 8, y - 12, 16, 3, COR(120, 84, 40)); /* cinto */
+      circ(x, y - 10, 3, COR(255, 214, 80));
+      circ(x, y - 36, 11, cont);
+      circ(x, y - 36, 10, COR(240, 205, 180));
+      ret(x - 10, y - 46, 20, 7, COR(30, 90, 64));  /* gorro */
+      triangulo(x + 8, y - 46, x + 18, y - 38, x + 9, y - 38,
+                COR(30, 90, 64));
+      ret(x - 10, y - 39, 20, 6, COR(28, 28, 40));  /* mascara */
+      elipse(x - 4, y - 36, 2, 2, COR(255, 255, 255));
+      elipse(x + 4, y - 36, 2, 2, COR(255, 255, 255));
+      elipse(x, y - 29, 4, 2, COR(190, 120, 90));   /* sorriso */
+      circ(x + 15, y - 12, 10, cont);               /* saco de moedas */
+      circ(x + 15, y - 12, 9, COR(196, 160, 92));
+      ret(x + 11, y - 23, 8, 5, COR(150, 118, 62));
+      circ(x + 12, y - 13, 3, COR(255, 214, 80));
+      circ(x + 18, y - 9, 3, COR(255, 226, 130));
+      } break;
+    case E_INVOCADOR: { /* invocador sombrio de manto e cajado */
+      uint32_t manto = e->flash ? COR(255, 150, 150) : COR(74, 40, 130);
+      triangulo(x - 15, y - 2, x, y - 44, x + 15, y - 2, cont);
+      triangulo(x - 13, y - 3, x, y - 42, x + 13, y - 3, manto);
+      triangulo(x - 6, y - 3, x, y - 40, x + 6, y - 3,
+                escurecer(manto, 30));
+      circ(x, y - 38, 11, cont);
+      circ(x, y - 38, 10, escurecer(manto, 16));    /* capuz */
+      elipse(x, y - 36, 7, 8, COR(26, 18, 48));     /* rosto na sombra */
+      elipse(x - 3, y - 37, 2, 3, COR(200, 140, 255));
+      elipse(x + 3, y - 37, 2, 3, COR(200, 140, 255));
+      px(x - 4, y - 39, COR(255, 255, 255));
+      px(x + 2, y - 39, COR(255, 255, 255));
+      linha_grossa(x - 17, y - 2, x - 20, y - 44, COR(120, 84, 50));
+      circ(x - 20, y - 47, 6, COR(190, 120, 255));  /* cristal */
+      circ(x - 20, y - 47, 3, COR(240, 220, 255));
+      if ((quadro / 10) % 2) estrela4(x - 20, y - 47, 9,
+                                      COR(215, 170, 255));
+      losango(x, y - 18, 4, COR(255, 214, 80));
+      } break;
+  }
+  if (e->veneno > 0) { /* bolhas de veneno */
+    circ(x - 12, y - 34 - (quadro / 6) % 6, 3, COR(140, 230, 100));
+    circ(x + 11, y - 26 - (quadro / 8) % 6, 2, COR(170, 245, 130));
   }
   if (e->congela > 0) { /* bloco de gelo com brilho */
     ret_alpha(x - 17, y - 50, 34, 48, COR(170, 230, 255), 96);
@@ -1804,12 +2440,262 @@ static void desenhar_icone_chip(int chip, int cx, int cy, int grande) {
                 cx - 4 * s, cy + 8 * s, COR(230, 80, 80));
       estrela4(cx - 10 * s, cy + 9 * s, 3 * s, COR(255, 200, 90));
       break;
-    default: /* quebra */
+    case 11: /* quebra */
       ret(cx - 2 * s, cy - 10 * s, 4 * s, 12 * s, COR(150, 110, 70));
       ret(cx - 8 * s, cy - 11 * s, 16 * s, 6 * s, COR(120, 128, 160));
       ret(cx - 8 * s, cy - 11 * s, 16 * s, 2 * s, COR(205, 215, 235));
       linha(cx - 6 * s, cy + 10 * s, cx, cy + 4 * s, COR(90, 80, 110));
       linha(cx, cy + 4 * s, cx + 6 * s, cy + 10 * s, COR(90, 80, 110));
+      break;
+    case 12: /* canhao duplo */
+      ret(cx - 10 * s, cy - 7 * s, 15 * s, 5 * s, COR(90, 100, 150));
+      ret(cx - 10 * s, cy + 2 * s, 15 * s, 5 * s, COR(70, 80, 130));
+      circ(cx + 7 * s, cy - 5 * s, 3 * s, COR(255, 170, 90));
+      circ(cx + 7 * s, cy + 4 * s, 3 * s, COR(255, 170, 90));
+      break;
+    case 13: /* canhao pesado */
+      ret(cx - 11 * s, cy - 6 * s, 16 * s, 12 * s, COR(80, 88, 140));
+      ret(cx + 4 * s, cy - 8 * s, 7 * s, 16 * s, COR(52, 58, 100));
+      circ(cx + 8 * s, cy, 5 * s, COR(30, 32, 58));
+      circ(cx + 8 * s, cy, 2 * s, COR(255, 150, 70));
+      break;
+    case 14: /* espada curta */
+      triangulo(cx - 5 * s, cy + 6 * s, cx + 8 * s, cy - 7 * s,
+                cx + 3 * s, cy + 2 * s, COR(190, 235, 255));
+      ret(cx - 8 * s, cy + 4 * s, 6 * s, 3 * s, COR(240, 190, 70));
+      break;
+    case 15: /* espada cruz */
+      triangulo(cx - 8 * s, cy + 8 * s, cx + 9 * s, cy - 9 * s,
+                cx + 4 * s, cy + 2 * s, COR(200, 240, 255));
+      triangulo(cx - 8 * s, cy - 8 * s, cx + 9 * s, cy + 9 * s,
+                cx + 4 * s, cy - 2 * s, COR(255, 225, 150));
+      circ(cx, cy, 3 * s, COR(255, 255, 255));
+      break;
+    case 16: /* lamina sombria */
+      triangulo(cx - 9 * s, cy + 9 * s, cx + 10 * s, cy - 10 * s,
+                cx + 1 * s, cy + 3 * s, COR(150, 70, 230));
+      linha(cx - 9 * s, cy + 9 * s, cx + 10 * s, cy - 10 * s,
+            COR(230, 190, 255));
+      estrela4(cx + 6 * s, cy + 6 * s, 4 * s, COR(190, 110, 255));
+      break;
+    case 17: /* bomba grande */
+      circ(cx, cy + 2 * s, 9 * s, COR(60, 60, 88));
+      elipse(cx - 3 * s, cy - 1 * s, 3 * s, 4 * s, COR(150, 150, 180));
+      ret(cx - 3 * s, cy - 10 * s, 6 * s, 4 * s, COR(170, 170, 195));
+      estrela4(cx + 6 * s, cy - 10 * s, 4 * s, COR(255, 205, 80));
+      break;
+    case 18: /* mina */
+      circ(cx, cy + 4 * s, 8 * s, COR(70, 96, 80));
+      for (int a = 0; a < 6; a++) {
+        float rad = a * 3.14159f / 3.0f;
+        linha_grossa(cx, cy + 4 * s, cx + (int)(cosf(rad) * 10 * s),
+                     cy + 4 * s + (int)(sinf(rad) * 8 * s),
+                     COR(50, 76, 60));
+      }
+      circ(cx, cy + 2 * s, 3 * s, COR(255, 90, 80));
+      break;
+    case 19: /* recupera+ */
+      ret(cx - 3 * s, cy - 9 * s, 7 * s, 18 * s, COR(50, 200, 105));
+      ret(cx - 9 * s, cy - 3 * s, 18 * s, 7 * s, COR(50, 200, 105));
+      estrela4(cx + 8 * s, cy - 8 * s, 4 * s, COR(255, 240, 150));
+      break;
+    case 20: /* cura total */
+      ret(cx - 3 * s, cy - 9 * s, 7 * s, 18 * s, COR(255, 215, 90));
+      ret(cx - 9 * s, cy - 3 * s, 18 * s, 7 * s, COR(255, 215, 90));
+      circ(cx, cy, 3 * s, COR(255, 255, 255));
+      break;
+    case 21: case 22: /* raios */
+      for (int k = 0; k < (chip == 22 ? 3 : 2); k++) {
+        int ox = (k - 1) * 7 * s;
+        triangulo(cx + ox + 3 * s, cy - 10 * s, cx + ox - 4 * s,
+                  cy + 1 * s, cx + ox, cy + 1 * s, COR(255, 220, 70));
+        triangulo(cx + ox, cy, cx + ox - 2 * s, cy + 10 * s,
+                  cx + ox + 5 * s, cy - 1 * s, COR(255, 190, 40));
+      }
+      break;
+    case 23: /* bola de fogo */
+      circ(cx, cy, 8 * s, COR(245, 110, 40));
+      circ(cx + 2 * s, cy, 5 * s, COR(255, 180, 70));
+      circ(cx + 3 * s, cy, 2 * s, COR(255, 245, 190));
+      triangulo(cx - 8 * s, cy - 4 * s, cx - 13 * s, cy,
+                cx - 8 * s, cy + 4 * s, COR(230, 80, 30));
+      break;
+    case 24: /* parede de fogo */
+      for (int k = -1; k <= 1; k++) {
+        triangulo(cx + k * 7 * s, cy - 10 * s, cx + k * 7 * s - 4 * s,
+                  cy + 8 * s, cx + k * 7 * s + 4 * s, cy + 8 * s,
+                  k == 0 ? COR(255, 170, 60) : COR(245, 110, 40));
+      }
+      ret(cx - 11 * s, cy + 7 * s, 22 * s, 3 * s, COR(160, 60, 30));
+      break;
+    case 25: /* estaca de gelo */
+      triangulo(cx, cy - 11 * s, cx - 6 * s, cy + 8 * s,
+                cx + 6 * s, cy + 8 * s, COR(160, 225, 255));
+      triangulo(cx, cy - 11 * s, cx, cy + 8 * s, cx + 6 * s,
+                cy + 8 * s, COR(110, 195, 245));
+      linha(cx, cy - 11 * s, cx - 2 * s, cy + 6 * s, COR(255, 255, 255));
+      break;
+    case 26: /* nevasca */
+      for (int k = 0; k < 3; k++) {
+        int ox = (k - 1) * 8 * s, oy = (k % 2) * 6 * s - 3 * s;
+        for (int a = 0; a < 3; a++) {
+          float rad = a * 3.14159f / 3.0f;
+          linha(cx + ox - (int)(cosf(rad) * 5 * s),
+                cy + oy - (int)(sinf(rad) * 5 * s),
+                cx + ox + (int)(cosf(rad) * 5 * s),
+                cy + oy + (int)(sinf(rad) * 5 * s), COR(140, 215, 250));
+        }
+      }
+      break;
+    case 27: /* area dupla */
+      moldura(cx - 11 * s, cy - 7 * s, 22 * s, 14 * s, COR(70, 150, 240));
+      ret(cx - 11 * s, cy - 7 * s, 7 * s, 14 * s, COR(70, 150, 240));
+      triangulo(cx - 1 * s, cy - 4 * s, cx + 6 * s, cy,
+                cx - 1 * s, cy + 4 * s, COR(255, 205, 80));
+      triangulo(cx + 5 * s, cy - 4 * s, cx + 12 * s, cy,
+                cx + 5 * s, cy + 4 * s, COR(255, 170, 50));
+      break;
+    case 28: /* barreira */
+      for (int a = 0; a < 6; a++) {
+        float r1 = a * 3.14159f / 3.0f, r2 = (a + 1) * 3.14159f / 3.0f;
+        linha_grossa(cx + (int)(cosf(r1) * 10 * s),
+                     cy + (int)(sinf(r1) * 10 * s),
+                     cx + (int)(cosf(r2) * 10 * s),
+                     cy + (int)(sinf(r2) * 10 * s), COR(110, 225, 255));
+      }
+      losango(cx, cy, 4 * s, COR(190, 245, 255));
+      break;
+    case 29: /* espelho */
+      elipse(cx, cy - 2 * s, 8 * s, 10 * s, COR(150, 220, 250));
+      elipse(cx, cy - 2 * s, 6 * s, 8 * s, COR(220, 248, 255));
+      linha(cx - 4 * s, cy + 3 * s, cx + 3 * s, cy - 7 * s,
+            COR(255, 255, 255));
+      ret(cx - 2 * s, cy + 8 * s, 5 * s, 4 * s, COR(150, 110, 70));
+      break;
+    case 30: /* missil triplo */
+      for (int k = -1; k <= 1; k++) {
+        triangulo(cx - 8 * s, cy + k * 7 * s + 3 * s,
+                  cx + 7 * s, cy + k * 7 * s - 3 * s,
+                  cx + 10 * s, cy + k * 7 * s, COR(225, 232, 245));
+        triangulo(cx - 8 * s, cy + k * 7 * s + 3 * s,
+                  cx - 11 * s, cy + k * 7 * s + 6 * s,
+                  cx - 4 * s, cy + k * 7 * s + 4 * s, COR(230, 80, 80));
+      }
+      break;
+    case 31: /* quebra total */
+      ret(cx - 2 * s, cy - 8 * s, 5 * s, 14 * s, COR(140, 100, 60));
+      ret(cx - 10 * s, cy - 12 * s, 20 * s, 8 * s, COR(110, 118, 155));
+      ret(cx - 10 * s, cy - 12 * s, 20 * s, 3 * s, COR(220, 230, 250));
+      estrela4(cx, cy + 8 * s, 5 * s, COR(255, 205, 80));
+      break;
+    case 32: case 33: /* vento / furacao */
+      for (int k = 0; k < 3; k++) {
+        int yy = cy + (k - 1) * 6 * s;
+        linha_grossa(cx - 10 * s, yy, cx + (4 - k * 2) * s, yy,
+                     COR(170, 240, 255));
+        circ_contorno(cx + (6 - k * 2) * s, yy - 2 * s, 3 * s,
+                      COR(220, 250, 255));
+      }
+      if (chip == 33) estrela4(cx, cy, 5 * s, COR(255, 255, 255));
+      break;
+    case 34: /* nuvem toxica */
+      circ(cx - 6 * s, cy + 2 * s, 6 * s, COR(120, 200, 80));
+      circ(cx + 5 * s, cy + 2 * s, 7 * s, COR(100, 185, 70));
+      circ(cx, cy - 3 * s, 7 * s, COR(150, 225, 105));
+      circ(cx - 3 * s, cy - 2 * s, 2 * s, COR(60, 110, 45));
+      circ(cx + 4 * s, cy, 2 * s, COR(60, 110, 45));
+      break;
+    case 35: /* dreno vital */
+      circ(cx - 4 * s, cy - 4 * s, 5 * s, COR(240, 80, 110));
+      circ(cx + 4 * s, cy - 4 * s, 5 * s, COR(240, 80, 110));
+      triangulo(cx - 8 * s, cy - 2 * s, cx + 8 * s, cy - 2 * s,
+                cx, cy + 10 * s, COR(220, 55, 90));
+      estrela4(cx - 7 * s, cy - 8 * s, 3 * s, COR(140, 255, 170));
+      break;
+    case 36: case 37: /* painel lava / gelo */
+      ret(cx - 11 * s, cy - 7 * s, 22 * s, 14 * s,
+          chip == 36 ? COR(230, 110, 40) : COR(170, 225, 250));
+      moldura(cx - 11 * s, cy - 7 * s, 22 * s, 14 * s,
+              chip == 36 ? COR(255, 190, 90) : COR(255, 255, 255));
+      if (chip == 36) {
+        circ(cx - 4 * s, cy, 3 * s, COR(255, 220, 110));
+        circ(cx + 5 * s, cy + 2 * s, 2 * s, COR(255, 240, 160));
+      } else {
+        linha(cx - 7 * s, cy + 5 * s, cx + 2 * s, cy - 5 * s,
+              COR(255, 255, 255));
+        linha(cx - 1 * s, cy + 5 * s, cx + 8 * s, cy - 5 * s,
+              COR(255, 255, 255));
+      }
+      break;
+    case 38: /* reparo: chave */
+      circ_contorno(cx + 5 * s, cy - 6 * s, 5 * s, COR(200, 210, 230));
+      linha_grossa(cx + 2 * s, cy - 3 * s, cx - 7 * s, cy + 8 * s,
+                   COR(170, 182, 205));
+      estrela4(cx - 8 * s, cy - 7 * s, 4 * s, COR(140, 255, 170));
+      break;
+    case 39: /* fantasma aliado */
+      circ(cx, cy - 3 * s, 8 * s, COR(242, 247, 255));
+      ret(cx - 8 * s, cy - 3 * s, 16 * s, 9 * s, COR(242, 247, 255));
+      circ(cx - 3 * s, cy - 4 * s, 2 * s, COR(38, 34, 78));
+      circ(cx + 3 * s, cy - 4 * s, 2 * s, COR(38, 34, 78));
+      circ(cx - 5 * s, cy + 7 * s, 3 * s, COR(242, 247, 255));
+      circ(cx + 5 * s, cy + 7 * s, 3 * s, COR(242, 247, 255));
+      break;
+    case 40: /* golem */
+      ret(cx - 8 * s, cy - 10 * s, 16 * s, 14 * s, COR(150, 130, 105));
+      ret(cx - 8 * s, cy - 10 * s, 16 * s, 4 * s, COR(190, 168, 135));
+      circ(cx - 4 * s, cy - 4 * s, 2 * s, COR(255, 210, 90));
+      circ(cx + 4 * s, cy - 4 * s, 2 * s, COR(255, 210, 90));
+      ret(cx - 12 * s, cy - 4 * s, 5 * s, 12 * s, COR(130, 112, 88));
+      ret(cx + 7 * s, cy - 4 * s, 5 * s, 12 * s, COR(130, 112, 88));
+      break;
+    case 41: /* torre vigia */
+      ret(cx - 6 * s, cy - 2 * s, 12 * s, 12 * s, COR(110, 120, 165));
+      ret(cx - 8 * s, cy - 8 * s, 16 * s, 7 * s, COR(80, 90, 140));
+      circ(cx, cy - 5 * s, 3 * s, COR(255, 120, 110));
+      ret(cx + 4 * s, cy - 6 * s, 8 * s, 3 * s, COR(60, 66, 110));
+      break;
+    case 42: /* buster turbo */
+      ret(cx - 10 * s, cy - 3 * s, 14 * s, 7 * s, COR(90, 200, 245));
+      circ(cx + 7 * s, cy, 5 * s, COR(255, 225, 110));
+      estrela4(cx + 7 * s, cy, 8 * s, COR(255, 245, 180));
+      break;
+    case 43: /* passo rapido */
+      triangulo(cx - 10 * s, cy + 6 * s, cx + 2 * s, cy - 8 * s,
+                cx + 4 * s, cy + 6 * s, COR(120, 235, 190));
+      ret(cx - 10 * s, cy + 6 * s, 20 * s, 4 * s, COR(70, 190, 150));
+      linha_grossa(cx - 12 * s, cy - 4 * s, cx - 4 * s, cy - 4 * s,
+                   COR(190, 255, 225));
+      break;
+    case 44: /* relogio parado */
+      circ(cx, cy, 10 * s, COR(240, 225, 180));
+      circ_contorno(cx, cy, 10 * s, COR(170, 130, 60));
+      linha_grossa(cx, cy, cx, cy - 7 * s, COR(90, 70, 40));
+      linha_grossa(cx, cy, cx + 5 * s, cy + 2 * s, COR(90, 70, 40));
+      break;
+    case 45: /* meteoros */
+      for (int k = 0; k < 3; k++) {
+        int ox = (k - 1) * 8 * s, oy = (k % 2) * 7 * s;
+        circ(cx + ox + 3 * s, cy + oy + 3 * s, 4 * s, COR(200, 120, 80));
+        linha_grossa(cx + ox + 1 * s, cy + oy + 1 * s,
+                     cx + ox - 6 * s, cy + oy - 8 * s, COR(255, 170, 80));
+      }
+      break;
+    case 46: /* eco */
+      circ_contorno(cx, cy, 9 * s, COR(170, 140, 255));
+      circ_contorno(cx, cy, 6 * s, COR(210, 190, 255));
+      circ_contorno(cx, cy, 3 * s, COR(255, 255, 255));
+      break;
+    case 47: /* ima de moedas */
+      ret(cx - 8 * s, cy - 9 * s, 6 * s, 12 * s, COR(230, 70, 70));
+      ret(cx + 2 * s, cy - 9 * s, 6 * s, 12 * s, COR(230, 70, 70));
+      ret(cx - 8 * s, cy + 1 * s, 16 * s, 5 * s, COR(200, 55, 55));
+      ret(cx - 8 * s, cy - 9 * s, 6 * s, 4 * s, COR(245, 245, 250));
+      ret(cx + 2 * s, cy - 9 * s, 6 * s, 4 * s, COR(245, 245, 250));
+      circ(cx, cy + 9 * s, 3 * s, COR(255, 214, 80));
+      break;
+    default:
+      estrela4(cx, cy, 9 * s, COR(255, 225, 130));
       break;
   }
 }
@@ -1831,10 +2717,14 @@ static void desenhar_hud(void) {
     if ((quadro / 14) % 2) estrela4(258, 27, 5, COR(255, 240, 150));
     texto_contorno(202, 9, 1, COR(255, 235, 130), COR(10, 14, 44), "X!");
   }
-  circ(272, 14, 5, COR(255, 205, 70));       /* moeda de pontos */
-  circ(272, 14, 3, COR(255, 235, 150));
+  estrela4(268, 14, 5, COR(190, 240, 255));  /* pontos */
   snprintf(buf, sizeof buf, "%d", pontuacao);
-  texto_contorno(281, 9, 1, COR(255, 235, 150), COR(10, 14, 44), buf);
+  texto_contorno(276, 9, 1, COR(210, 245, 255), COR(10, 14, 44), buf);
+  circ(332, 14, 6, COR(190, 140, 40));       /* Moedas de Dados */
+  circ(332, 14, 4, COR(255, 214, 80));
+  circ(332, 14, 2, COR(255, 242, 180));
+  snprintf(buf, sizeof buf, "%d", moedas);
+  texto_contorno(341, 9, 1, COR(255, 232, 140), COR(10, 14, 44), buf);
   if (modo_infinito) snprintf(buf, sizeof buf, "INFINITO");
   else if (etapa == 0) snprintf(buf, sizeof buf, "FASE %d  FANTASMAS %d/%d",
                                  fase, abatidos_f, cota_fantasmas);
@@ -1850,6 +2740,18 @@ static void desenhar_hud(void) {
                  especial_medidor >= 100 && (quadro / 14) % 2
                      ? COR(255, 240, 180) : COR(238, 198, 255),
                  COR(10, 14, 44), "Y ESPECIAL");
+  /* efeitos ativos em texto curto */
+  {
+    char buffs[64] = "";
+    if (barreira_hp > 0) { char b[24];
+      snprintf(b, sizeof b, "BARREIRA %d ", barreira_hp); strcat(buffs, b); }
+    if (reflexo_timer > 0) strcat(buffs, "ESPELHO ");
+    if (buster_timer > 0) strcat(buffs, "TURBO ");
+    if (passo_timer > 0) strcat(buffs, "PASSO ");
+    if (j_lento > 0) strcat(buffs, "LENTO!");
+    if (buffs[0]) texto_contorno(12, 60, 1, COR(190, 255, 220),
+                                 COR(10, 14, 44), buffs);
+  }
   /* fila de chips com icone */
   for (int i = 0; i < fila_n; i++) {
     int x = 248 + i * 29;
@@ -1953,6 +2855,21 @@ static void desenhar_tiro(Tiro *t) {
     triangulo(x - 12, y, x + 4, y + 9 + f, x + 10, y, COR(230, 80, 30));
     circ(x + 2, y, 7, COR(255, 160, 60));
     circ(x + 4, y, 4, COR(255, 235, 160));
+  } else if (t->tipo == 8) { /* tiro pesado gigante */
+    circ(x, y, 13, COR(30, 34, 70));
+    circ(x, y, 11, COR(120, 160, 240));
+    circ(x + 3, y, 7, COR(190, 230, 255));
+    circ(x + 5, y, 3, COR(255, 255, 255));
+    estrela4(x, y, 15, COR(255, 235, 160));
+  } else if (t->tipo == 12) { /* teia da aranha */
+    circ_contorno(x, y, 8, COR(240, 248, 255));
+    circ_contorno(x, y, 5, COR(200, 225, 250));
+    linha(x - 8, y, x + 8, y, COR(240, 248, 255));
+    linha(x, y - 8, x, y + 8, COR(240, 248, 255));
+  } else if (t->tipo == 13) { /* moeda do ladrao */
+    circ(x, y, 7, COR(190, 140, 40));
+    circ(x, y, 5, COR(255, 214, 80));
+    circ(x, y, 2, COR(255, 240, 170));
   } else if (t->tipo == 7) { /* onda no chao */
     elipse(x, y + 18, 10, 5, COR(255, 200, 90));
     elipse(x, y + 17, 6, 3, COR(255, 240, 180));
@@ -2001,6 +2918,41 @@ static void desenhar_luta(void) {
     for (int i = 0; i < 8; i++)
       if (inimigos[i].ativo && inimigos[i].lin == l) desenhar_inimigo(&inimigos[i]);
   }
+  for (int k = 0; k < 6; k++) if (minas[k].ativo) {
+    int x = centro_x(minas[k].col), y = centro_y(minas[k].lin) - 6;
+    elipse(x, y, 11, 5, COR(40, 60, 48));
+    elipse(x, y - 2, 8, 4, COR(70, 110, 84));
+    circ(x, y - 4, 3, (quadro / 6) % 2 ? COR(255, 90, 80)
+                                       : COR(160, 50, 50));
+  }
+  if (aliado_tipo == 1) { /* fantasma aliado ao lado */
+    int ax = (int)j_x - 34, ay = (int)j_y - 6 +
+             (int)(sinf(quadro * 0.12f) * 3);
+    desenhar_fantasma(ax, ay, 10, COR(210, 245, 255), COR(38, 90, 140),
+                      0, 0);
+  } else if (aliado_tipo == 2) { /* torre vigia */
+    int ax = (int)j_x - 34, ay = (int)j_y;
+    ret(ax - 8, ay - 26, 16, 26, COR(80, 90, 140));
+    ret(ax - 10, ay - 34, 20, 10, COR(58, 66, 110));
+    circ(ax, ay - 29, 4, (quadro / 8) % 2 ? COR(255, 120, 110)
+                                          : COR(190, 70, 70));
+    ret(ax + 6, ay - 31, 12, 4, COR(44, 50, 90));
+  }
+  if (barreira_hp > 0) {
+    for (int a = 0; a < 6; a++) {
+      float r1 = a * 3.14159f / 3.0f, r2 = (a + 1) * 3.14159f / 3.0f;
+      linha((int)(j_x + cosf(r1) * 27), (int)(j_y - 27 + sinf(r1) * 31),
+            (int)(j_x + cosf(r2) * 27), (int)(j_y - 27 + sinf(r2) * 31),
+            COR(140, 235, 255));
+    }
+  }
+  if (j_lento > 0) { /* teia grudada */
+    circ_contorno((int)j_x, (int)j_y - 24, 20, COR(240, 248, 255));
+    linha((int)j_x - 20, (int)j_y - 24, (int)j_x + 20, (int)j_y - 24,
+          COR(240, 248, 255));
+    linha((int)j_x, (int)j_y - 44, (int)j_x, (int)j_y - 4,
+          COR(240, 248, 255));
+  }
   if (escudo_timer > 0) {
     ret_alpha((int)j_x - 24, (int)j_y - 56, 48, 58, COR(120, 225, 255), 42);
     for (int a = 0; a < 360; a += 8) {
@@ -2044,8 +2996,8 @@ static void desenhar_logo(int cy) {
                  COR(90, 40, 170), COR(20, 12, 54), "REDE FANTASMA");
   texto_contorno((FB_W - largura_texto("REDE FANTASMA", 3)) / 2, cy, 3,
                  COR(175, 242, 255), COR(16, 30, 84), "REDE FANTASMA");
-  texto_contorno((FB_W - largura_texto("CAÇA-VÍRUS", 2)) / 2, cy + 30, 2,
-                 COR(255, 232, 120), COR(70, 44, 8), "CAÇA-VÍRUS");
+  texto_contorno((FB_W - largura_texto("CAÇADOR DE VIRUS", 2)) / 2, cy + 30, 2,
+                 COR(255, 232, 120), COR(70, 44, 8), "CAÇADOR DE VIRUS");
 }
 static void desenhar_titulo(void) {
   fundo_rede();
@@ -2053,19 +3005,19 @@ static void desenhar_titulo(void) {
   painel_texto(52, 10, 296, 82);
   desenhar_logo(22);
   texto_c(76, 1, COR(205, 230, 255), "BATALHA EM GRADE COM CHIPS");
-  /* lutadores e fantasmas emoldurando o menu */
-  desenhar_personagem(0, 42, 196, 1, 0, 0);
-  desenhar_personagem(1, 358, 196, 1, 0, 0);
+  /* fantasmas atras e lutadores emoldurando o menu */
   Inimigo g; memset(&g, 0, sizeof g);
   g.ativo = 1; g.tipo = E_FANTASMA; g.hp = g.hp_max = 40;
-  g.col = 0; g.lin = 0; g.x = 42; g.y = 134;
+  g.col = 0; g.lin = 0; g.x = 42; g.y = 122;
   desenhar_inimigo(&g);
   g.x = 358; desenhar_inimigo(&g);
-  painel_texto(88, 128, 224, 84);
-  static const char *opcoes[3] = {"NOVO JOGO - 5 FASES", "MODO INFINITO",
-                                  "COMO JOGAR"};
-  for (int i = 0; i < 3; i++) {
-    int y = 140 + i * 24;
+  desenhar_personagem(0, 42, 196, 1, 0, 0);
+  desenhar_personagem(5, 358, 196, 1, 0, 0);
+  painel_texto(88, 122, 224, 92);
+  static const char *opcoes[4] = {"NOVO JOGO - 8 FASES", "MODO INFINITO",
+                                  "COMO JOGAR", "LOJA DE CHIPS"};
+  for (int i = 0; i < 4; i++) {
+    int y = 132 + i * 20;
     if (i == menu_sel) {
       ret_grad(98, y - 5, 204, 19, COR(46, 90, 180), COR(24, 48, 120));
       cantos(98, y - 5, 204, 19, 8, COR(255, 232, 120));
@@ -2075,36 +3027,30 @@ static void desenhar_titulo(void) {
     texto_c(y, 1, i == menu_sel ? COR(255, 255, 255) : COR(165, 198, 235),
             opcoes[i]);
   }
-  char buf[56];
-  snprintf(buf, sizeof buf, "RECORDE %d   BY DARKNESSMETAL7", recorde);
+  char buf[72];
+  snprintf(buf, sizeof buf, "RECORDE %d  MOEDAS %d  BY DARKNESSMETAL7",
+           recorde, moedas);
   texto_c_contorno(224, 1, COR(255, 235, 150), COR(10, 14, 44), buf);
 }
 static void desenhar_selecao(void) {
   fundo_rede();
   texto_c_contorno(12, 2, COR(175, 242, 255), COR(16, 30, 84),
                    "ESCOLHA SEU LUTADOR");
-  for (int i = 0; i < 8; i++) {
-    int x = 14 + (i % 4) * 94, y = 40 + (i / 4) * 84;
-    if (i < 7 && i == pers_sel) {
-      ret_alpha(x - 4, y - 4, 92, 84, COR(255, 220, 110), 70);
-      painel_texto(x - 2, y - 2, 88, 80);
-      cantos(x - 5, y - 5, 94, 86, 12, COR(255, 236, 150));
+  for (int i = 0; i < 6; i++) {
+    int x = 22 + (i % 3) * 124, y = 40 + (i / 3) * 84;
+    if (i == pers_sel) {
+      ret_alpha(x - 4, y - 4, 120, 84, COR(255, 220, 110), 70);
+      painel_texto(x - 2, y - 2, 116, 80);
+      cantos(x - 5, y - 5, 122, 86, 12, COR(255, 236, 150));
     } else {
-      ret_grad(x, y, 84, 76, COR(22, 38, 92), COR(10, 18, 54));
-      moldura(x, y, 84, 76, COR(52, 110, 180));
+      ret_grad(x, y, 112, 76, COR(22, 38, 92), COR(10, 18, 54));
+      moldura(x, y, 112, 76, COR(52, 110, 180));
     }
-    if (i == 7) { /* cartao emblema */
-      desenhar_fantasma(x + 42, y + 52, 15, COR(70, 110, 190),
-                        COR(150, 230, 255), 0, 0);
-      texto_contorno(x + 42 - largura_texto("7 LUTADORES", 1) / 2, y + 62, 1,
-                     COR(190, 238, 255), COR(10, 14, 44), "7 LUTADORES");
-      continue;
-    }
-    elipse(x + 42, y + 62, 26, 6, COR(16, 40, 96));
-    elipse(x + 42, y + 62, 19, 4, COR(30, 72, 150));
-    desenhar_personagem(i, x + 42, y + 60, 1, 0, 0);
+    elipse(x + 56, y + 62, 26, 6, COR(16, 40, 96));
+    elipse(x + 56, y + 62, 19, 4, COR(30, 72, 150));
+    desenhar_personagem(i, x + 56, y + 60, 1, 0, 0);
     int w = largura_texto(PERSONAGENS[i].nome, 1);
-    texto_contorno(x + 42 - w / 2, y + 66, 1,
+    texto_contorno(x + 56 - w / 2, y + 66, 1,
                    i == pers_sel ? COR(255, 236, 150) : COR(214, 234, 255),
                    COR(10, 14, 44), PERSONAGENS[i].nome);
   }
@@ -2137,14 +3083,15 @@ static void desenhar_ajuda(void) {
     "Y: ESPECIAL QUANDO A BARRA ROXA ENCHER",
     "L/R: GIRA A FILA DE CHIPS",
     "CACE FANTASMAS, DEPOIS OS VÍRUS",
-    "SOMBRA SÓ CAI P/ ESPADA, GARRA OU FOICE",
-    "CHIPS E FRAGMENTOS SURGEM NOS SEUS PAINÉIS",
-    "PAINEL RACHADO VIRA BURACO - CUIDADO!",
-    "START: PAUSA",
+    "DERROTAR INIMIGO DÁ MOEDAS DE DADOS",
+    "GASTE AS MOEDAS NA LOJA DE CHIPS",
+    "SEM DANO NA FASE = BÔNUS DE MOEDAS",
+    "SOMBRA SÓ CAI P/ ESPADA OU GARRA",
+    "START: PAUSA (X ABRE A LOJA)",
   };
-  for (int i = 0; i < 12; i++) {
-    losango(42, 58 + i * 13, 3, COR(110, 230, 255));
-    texto(54, 55 + i * 13, 1, COR(232, 244, 255), linhas[i]);
+  for (int i = 0; i < 13; i++) {
+    losango(42, 55 + i * 12, 3, COR(110, 230, 255));
+    texto(54, 52 + i * 12, 1, COR(232, 244, 255), linhas[i]);
   }
   if ((quadro / 22) % 2)
     texto_c(212, 1, COR(255, 236, 150), "APERTE A OU B PARA VOLTAR");
@@ -2241,14 +3188,180 @@ static void desenhar_fim(void) {
     texto_c(92, 1, COR(232, 244, 255), "SEU LUTADOR CAIU NA REDE");
     desenhar_fantasma(200, 158, 18, COR(120, 130, 190), COR(50, 50, 96), 0, 0);
   }
-  char buf[64];
+  char buf[80];
   snprintf(buf, sizeof buf, "PONTOS %d   RECORDE %d", pontuacao, recorde);
-  texto_c_contorno(196, 1, COR(255, 235, 150), COR(10, 14, 44), buf);
+  texto_c_contorno(190, 1, COR(255, 235, 150), COR(10, 14, 44), buf);
+  snprintf(buf, sizeof buf, "MOEDAS %d (+%d NA PARTIDA)", moedas,
+           moedas_ganhas_partida);
+  texto_c_contorno(203, 1, COR(255, 232, 140), COR(10, 14, 44), buf);
   if ((quadro / 24) % 2)
     texto_c_contorno(218, 1, COR(255, 255, 255), COR(10, 14, 44),
                      "APERTE A PARA O TÍTULO");
 }
 
+
+static void desenhar_loja(void) {
+  fundo_rede();
+  desenhar_paineis();
+  ret_alpha(0, 0, FB_W, FB_H, COR(4, 8, 34), 120);
+  painel_texto(14, 10, 372, 220);
+  texto_c_contorno(17, 2, COR(255, 236, 150), COR(80, 52, 8),
+                   "LOJA DE CHIPS");
+  /* saldo de Moedas de Dados */
+  circ(286, 24, 7, COR(190, 140, 40));
+  circ(286, 24, 5, COR(255, 214, 80));
+  circ(286, 24, 2, COR(255, 242, 180));
+  char buf[80];
+  snprintf(buf, sizeof buf, "%d", moedas);
+  texto_contorno(297, 20, 1, COR(255, 232, 140), COR(10, 14, 44), buf);
+  snprintf(buf, sizeof buf, "PASTA %d/%d", chips_tem_n(), TOTAL_CHIPS);
+  texto_contorno(24, 20, 1, COR(190, 238, 255), COR(10, 14, 44), buf);
+  if (loja_msg_timer > 0 && loja_msg[0])
+    texto_c(38, 1, COR(255, 240, 190), loja_msg);
+  /* lista rolavel: 6 chips por vez */
+  int inicio = loja_sel - 2;
+  if (inicio < 0) inicio = 0;
+  if (inicio > TOTAL_CHIPS - 6) inicio = TOTAL_CHIPS - 6;
+  for (int v = 0; v < 6; v++) {
+    int i = inicio + v;
+    int x = 24, y = 52 + v * 24;
+    int sel = i == loja_sel;
+    if (sel) {
+      ret_grad(x, y - 3, 196, 22, COR(52, 96, 190), COR(28, 54, 132));
+      cantos(x, y - 3, 196, 22, 8, COR(255, 232, 120));
+      triangulo(x + 4 + (quadro / 8) % 3, y + 4, x + 12 + (quadro / 8) % 3,
+                y + 8, x + 4 + (quadro / 8) % 3, y + 12, COR(255, 232, 120));
+    } else ret_alpha(x, y - 3, 196, 22, COR(16, 28, 74), 150);
+    ret_grad(x + 16, y - 1, 20, 17, COR(252, 247, 224), COR(232, 218, 178));
+    ret(x + 16, y - 1, 20, 4, COR(245, 175, 45));
+    desenhar_icone_chip(i, x + 26, y + 9, 0);
+    texto_contorno(x + 42, y + 4, 1,
+                   chip_tem(i) ? COR(170, 235, 190) : COR(255, 255, 255),
+                   COR(10, 14, 44), CHIPS[i].nome);
+    if (chip_tem(i))
+      texto(x + 150, y + 4, 1, COR(140, 235, 170), "JÁ TEM");
+    else {
+      circ(x + 152, y + 8, 5, COR(190, 140, 40));
+      circ(x + 152, y + 8, 3, COR(255, 214, 80));
+      snprintf(buf, sizeof buf, "%d", CHIPS[i].preco);
+      texto_contorno(x + 160, y + 4, 1,
+                     moedas >= CHIPS[i].preco ? COR(255, 232, 140)
+                                              : COR(255, 150, 150),
+                     COR(10, 14, 44), buf);
+    }
+  }
+  /* detalhe do chip selecionado */
+  int i = loja_sel;
+  painel_texto(232, 49, 144, 146);
+  ret_grad(262, 58, 84, 62, COR(252, 247, 224), COR(232, 218, 178));
+  ret_grad(262, 58, 84, 14, COR(255, 196, 80), COR(232, 158, 36));
+  moldura(262, 58, 84, 62, COR(150, 118, 60));
+  circ(304, 65, 8, COR(120, 80, 20));
+  circ(304, 65, 7, COR(255, 240, 190));
+  char codigo[2] = {CHIPS[i].codigo == 5 ? '*'
+                                         : (char)('A' + CHIPS[i].codigo), 0};
+  texto(302, 62, 1, COR(96, 62, 12), codigo);
+  desenhar_icone_chip(i, 304, 96, 1);
+  texto(304 - largura_texto(CHIPS[i].nome, 1) / 2, 126, 1,
+        COR(255, 255, 255), CHIPS[i].nome);
+  if (CHIPS[i].dano) snprintf(buf, sizeof buf, "DANO %d", CHIPS[i].dano);
+  else snprintf(buf, sizeof buf, "CHIP DE APOIO");
+  texto(304 - largura_texto(buf, 1) / 2, 138, 1, COR(255, 190, 130), buf);
+  /* descricao em duas linhas */
+  {
+    char desc[64];
+    snprintf(desc, sizeof desc, "%s", CHIPS[i].desc);
+    char *nl = strchr(desc, '\n');
+    if (nl) {
+      *nl = 0;
+      texto(304 - largura_texto(desc, 1) / 2, 152, 1,
+            COR(214, 234, 255), desc);
+      texto(304 - largura_texto(nl + 1, 1) / 2, 163, 1,
+            COR(214, 234, 255), nl + 1);
+    } else texto(304 - largura_texto(desc, 1) / 2, 157, 1,
+                 COR(214, 234, 255), desc);
+  }
+  if (chip_tem(i)) {
+    const char *ja = "JÁ ESTÁ NA PASTA";
+    texto(304 - largura_texto(ja, 1) / 2, 178, 1, COR(140, 235, 170), ja);
+  } else {
+    snprintf(buf, sizeof buf, "PREÇO: %d MOEDAS", CHIPS[i].preco);
+    texto(304 - largura_texto(buf, 1) / 2, 178, 1,
+          moedas >= CHIPS[i].preco ? COR(255, 232, 140)
+                                   : COR(255, 150, 150), buf);
+  }
+  texto_c(202, 1, COR(214, 234, 255),
+          loja_volta == T_LUTA ? "A: COMPRAR   B: IR PRA PRÓXIMA FASE"
+                               : "A: COMPRAR   B: VOLTAR   L/R: PÁGINA");
+  texto_c(214, 1, COR(165, 198, 235),
+          "CHIPS COMPRADOS ENTRAM NA TELA DE CHIPS");
+  if (loja_confirmando) { /* confirmacao de compra */
+    ret_alpha(0, 0, FB_W, FB_H, COR(4, 8, 34), 170);
+    painel_texto(70, 78, 260, 84);
+    texto_c_contorno(90, 1, COR(255, 255, 255), COR(10, 14, 44),
+                     "COMPRAR ESTE CHIP?");
+    desenhar_icone_chip(i, 200, 110, 0);
+    snprintf(buf, sizeof buf, "%s - %d MOEDAS", CHIPS[i].nome,
+             CHIPS[i].preco);
+    texto_c(124, 1, COR(255, 236, 150), buf);
+    texto_c(140, 1, COR(190, 255, 205), "A: SIM, COMPRAR    B: NÃO");
+  }
+}
+static void sair_da_loja(void) {
+  loja_confirmando = 0;
+  if (loja_volta == T_LUTA) {
+    iniciar_fase(loja_proxima_fase);
+    estado = T_LUTA;
+  } else if (loja_volta == T_PAUSA) {
+    estado = T_PAUSA;
+  } else {
+    estado = T_TITULO; musica_pedida = 0;
+  }
+}
+static void atualizar_loja(Entrada in) {
+  if (loja_msg_timer > 0 && loja_msg_timer < 9000) loja_msg_timer--;
+  if (loja_confirmando) {
+    if (in.a && !ant.a) {
+      int i = loja_sel;
+      moedas -= CHIPS[i].preco;
+      chip_dar(i); salvar(); som(7);
+      snprintf(loja_msg, sizeof loja_msg, "CHIP NOVO NA PASTA: %s!",
+               CHIPS[i].nome);
+      loja_msg_timer = 300;
+      loja_confirmando = 0;
+    } else if ((in.b && !ant.b) || (in.select && !ant.select)) {
+      loja_confirmando = 0; som(0);
+    }
+    return;
+  }
+  if (in.baixo && !ant.baixo) {
+    loja_sel = (loja_sel + 1) % TOTAL_CHIPS; som(0);
+  }
+  if (in.cima && !ant.cima) {
+    loja_sel = (loja_sel + TOTAL_CHIPS - 1) % TOTAL_CHIPS; som(0);
+  }
+  if (in.r && !ant.r) { loja_sel = (loja_sel + 6) % TOTAL_CHIPS; som(0); }
+  if (in.l && !ant.l) {
+    loja_sel = (loja_sel + TOTAL_CHIPS - 6) % TOTAL_CHIPS; som(0);
+  }
+  if (in.a && !ant.a) {
+    int i = loja_sel;
+    if (chip_tem(i)) {
+      snprintf(loja_msg, sizeof loja_msg, "VOCÊ JÁ TEM ESSE CHIP");
+      loja_msg_timer = 240; som(8);
+    } else if (moedas < CHIPS[i].preco) {
+      snprintf(loja_msg, sizeof loja_msg,
+               "MOEDAS INSUFICIENTES: FALTAM %d", CHIPS[i].preco - moedas);
+      loja_msg_timer = 240; som(8);
+    } else {
+      loja_confirmando = 1; som(7);
+    }
+  }
+  if ((in.b && !ant.b) || (in.start && !ant.start) ||
+      (in.select && !ant.select)) {
+    som(7); sair_da_loja();
+  }
+}
 
 /* ---------- fluxo principal ---------- */
 int motor_iniciar(const char *dir) {
@@ -2266,12 +3379,15 @@ void motor_frame(Entrada in) {
   if (aviso_timer > 0) aviso_timer--;
   switch (estado) {
     case T_TITULO:
-      if (in.baixo && !ant.baixo) { menu_sel = (menu_sel + 1) % 3; som(0); }
-      if (in.cima && !ant.cima) { menu_sel = (menu_sel + 2) % 3; som(0); }
+      if (in.baixo && !ant.baixo) { menu_sel = (menu_sel + 1) % 4; som(0); }
+      if (in.cima && !ant.cima) { menu_sel = (menu_sel + 3) % 4; som(0); }
       if ((in.a && !ant.a) || (in.start && !ant.start)) {
         som(7);
         if (menu_sel == 2) estado = T_AJUDA;
-        else { modo_infinito = menu_sel == 1; estado = T_SELECAO; }
+        else if (menu_sel == 3) {
+          loja_volta = T_TITULO; loja_confirmando = 0;
+          loja_msg[0] = 0; loja_msg_timer = 0; estado = T_LOJA;
+        } else { modo_infinito = menu_sel == 1; estado = T_SELECAO; }
       }
       desenhar_titulo();
       break;
@@ -2281,10 +3397,10 @@ void motor_frame(Entrada in) {
       desenhar_ajuda();
       break;
     case T_SELECAO:
-      if (in.dir && !ant.dir) pers_sel = (pers_sel + 1) % 7;
-      if (in.esq && !ant.esq) pers_sel = (pers_sel + 6) % 7;
-      if (in.baixo && !ant.baixo) pers_sel = (pers_sel + 4) % 7;
-      if (in.cima && !ant.cima) pers_sel = (pers_sel + 3) % 7;
+      if (in.dir && !ant.dir) pers_sel = (pers_sel + 1) % 6;
+      if (in.esq && !ant.esq) pers_sel = (pers_sel + 5) % 6;
+      if (in.baixo && !ant.baixo) pers_sel = (pers_sel + 3) % 6;
+      if (in.cima && !ant.cima) pers_sel = (pers_sel + 3) % 6;
       if (in.select && !ant.select) estado = T_TITULO;
       if ((in.a && !ant.a) || (in.start && !ant.start)) { som(7); iniciar_jogo(); }
       if (estado == T_SELECAO) desenhar_selecao();
@@ -2313,10 +3429,26 @@ void motor_frame(Entrada in) {
       texto_c_contorno(90, 2, COR(255, 255, 255), COR(16, 30, 84), "PAUSA");
       ret(186, 112, 6, 16, COR(255, 236, 150));
       ret(198, 112, 6, 16, COR(255, 236, 150));
-      texto_c(136, 1, COR(214, 234, 255), "START: CONTINUAR");
-      texto_c(150, 1, COR(255, 190, 190), "SELECT: DESISTIR");
+      texto_c(132, 1, COR(214, 234, 255), "START: CONTINUAR");
+      texto_c(144, 1, COR(255, 236, 150), "X: LOJA DE CHIPS");
+      texto_c(156, 1, COR(255, 190, 190), "SELECT: DESISTIR");
+      if (in.x && !ant.x) {
+        loja_volta = T_PAUSA; loja_confirmando = 0;
+        loja_msg[0] = 0; loja_msg_timer = 0; estado = T_LOJA; som(7);
+      }
       if (in.start && !ant.start) estado = T_LUTA;
-      if (in.select && !ant.select) { estado = T_TITULO; musica_pedida = 0; }
+      if (in.select && !ant.select) {
+        /* desistir nao pode perder moedas/recorde da partida */
+        if (pontuacao > recorde) recorde = pontuacao;
+        salvar();
+        estado = T_TITULO; musica_pedida = 0;
+      }
+      break;
+    case T_LOJA:
+      atualizar_loja(in);
+      if (estado == T_LOJA) desenhar_loja();
+      else if (estado == T_LUTA || estado == T_PAUSA) desenhar_luta();
+      else desenhar_titulo();
       break;
     case T_FIM:
       fim_timer++;
@@ -2326,15 +3458,21 @@ void motor_frame(Entrada in) {
       break;
   }
   /* status da tela de baixo */
-  if (estado == T_LUTA || estado == T_CUSTOM || estado == T_PAUSA)
+  if (estado == T_LOJA)
     snprintf(status_txt, sizeof status_txt,
-             "%s\nHP %d/%d  PONTOS %d\nB buster (segure p/ carga)\n"
+             "LOJA DE CHIPS\nMoedas de Dados: %d\nPasta: %d/%d chips\n"
+             "A comprar  B voltar  L/R pagina",
+             moedas, chips_tem_n(), TOTAL_CHIPS);
+  else if (estado == T_LUTA || estado == T_CUSTOM || estado == T_PAUSA)
+    snprintf(status_txt, sizeof status_txt,
+             "%s\nHP %d/%d  PONTOS %d  MOEDAS %d\nB buster (segure p/ carga)\n"
              "A chip  X tela de chips  Y especial\nL/R gira chips  START pausa",
-             PERSONAGENS[jogador].nome, j_hp, j_hp_max, pontuacao);
+             PERSONAGENS[jogador].nome, j_hp, j_hp_max, pontuacao, moedas);
   else
     snprintf(status_txt, sizeof status_txt,
-             "REDE FANTASMA - CAÇA-VÍRUS\nBy DarknessMetal7\n"
-             "7 lutadores - 5 fases - infinito\nRecorde: %d", recorde);
+             "REDE FANTASMA - CAÇADOR DE VIRUS\nBy DarknessMetal7\n"
+             "6 lutadores - 8 fases - infinito\nRecorde: %d  Moedas: %d",
+             recorde, moedas);
   ant = in;
 }
 uint32_t *motor_fb(void) { return fb; }
@@ -2351,8 +3489,13 @@ int motor_som_pedido(void) {
 void motor_debug(char *buf, int cap) {
   snprintf(buf, cap,
            "estado=%d fase=%d etapa=%d hp=%d pontos=%d vivos=%d "
-           "abat_f=%d abat_v=%d fila=%d custom=%d especial=%d pers=%d",
+           "abat_f=%d abat_v=%d fila=%d custom=%d especial=%d pers=%d "
+           "moedas=%d chips=%d cenario=%d loja_sel=%d bonus=%d recorde=%d "
+           "fila0=%d mao0=%d mao1=%d mao2=%d mao3=%d mao4=%d",
            estado, fase, etapa, j_hp, pontuacao, inimigos_vivos(),
            abatidos_f, abatidos_v, fila_n, custom_medidor,
-           especial_medidor, jogador);
+           especial_medidor, jogador, moedas, chips_tem_n(),
+           cenario_atual() + 1, loja_sel, ultimo_bonus, recorde,
+           fila_n ? fila_chips[0] : -1, mao_chip[0], mao_chip[1],
+           mao_chip[2], mao_chip[3], mao_chip[4]);
 }
