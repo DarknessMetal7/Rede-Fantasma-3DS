@@ -38,38 +38,65 @@ def fantasma(d, cx, cy, r):
     d.ellipse([cx + r // 2 - 2, cy - 4, cx + r // 2 + 2, cy + 2], fill=(30, 25, 60))
     d.ellipse([cx - 3, cy + 4, cx + 3, cy + 10], fill=(90, 80, 140))
 
-def ceifador(d, cx, pes, s=1):
-    d.rectangle([cx - 8 * s, pes - 13 * s, cx - 2 * s, pes], fill=(70, 60, 120))
-    d.rectangle([cx + 3 * s, pes - 13 * s, cx + 9 * s, pes], fill=(70, 60, 120))
-    d.rectangle([cx - 10 * s, pes - 30 * s, cx + 10 * s, pes - 12 * s],
-                fill=(70, 60, 120))
-    d.rectangle([cx - 10 * s, pes - 30 * s, cx + 10 * s, pes - 26 * s],
-                fill=(180, 220, 255))
-    d.ellipse([cx - 4 * s, pes - 24 * s, cx + 4 * s, pes - 16 * s],
-              fill=(180, 220, 255))
-    d.ellipse([cx - 10 * s, pes - 49 * s, cx + 10 * s, pes - 29 * s],
-              fill=(235, 220, 200))
-    d.rectangle([cx - 12 * s, pes - 51 * s, cx + 12 * s, pes - 40 * s],
-                fill=(70, 60, 120))
-    d.ellipse([cx - 8 * s, pes - 48 * s, cx + 8 * s, pes - 32 * s],
-              fill=(235, 220, 200))
-    d.line([(cx + 10 * s, pes - 8 * s), (cx + 17 * s, pes - 38 * s)],
-           fill=(90, 70, 50), width=2 * s)
-    d.polygon([(cx + 17 * s, pes - 38 * s), (cx + 30 * s, pes - 36 * s),
-               (cx + 18 * s, pes - 30 * s)], fill=(210, 240, 255))
+def darkness(d, cx, pes, s=1):
+    # cabelao roxo cacheado atras do corpo magrinho
+    for i in range(5):
+        cy = pes - (44 - i * 7) * s
+        d.ellipse([cx - 14 * s, cy - 6 * s, cx - 2 * s, cy + 6 * s],
+                  fill=(90, 40, 160))
+        d.ellipse([cx + 3 * s, cy - 6 * s, cx + 13 * s, cy + 5 * s],
+                  fill=(70, 30, 130))
+    # pernas finas e botas roxas
+    d.rectangle([cx - 7 * s, pes - 13 * s, cx - 2 * s, pes - 3 * s],
+                fill=(60, 30, 110))
+    d.rectangle([cx + 3 * s, pes - 13 * s, cx + 8 * s, pes - 3 * s],
+                fill=(48, 24, 92))
+    d.rectangle([cx - 9 * s, pes - 4 * s, cx + 1 * s, pes], fill=(160, 60, 220))
+    d.rectangle([cx + 2 * s, pes - 4 * s, cx + 12 * s, pes], fill=(130, 48, 190))
+    # tronco magrinho com placa e emblema
+    d.polygon([(cx - 9 * s, pes - 30 * s), (cx + 9 * s, pes - 30 * s),
+               (cx + 6 * s, pes - 12 * s), (cx - 6 * s, pes - 12 * s)],
+              fill=(60, 30, 110))
+    d.polygon([(cx - 9 * s, pes - 30 * s), (cx + 9 * s, pes - 30 * s),
+               (cx, pes - 20 * s)], fill=(160, 60, 220))
+    d.ellipse([cx - 4 * s, pes - 28 * s, cx + 4 * s, pes - 20 * s],
+              fill=(238, 242, 252))
+    # rosto, franja cacheada, bigode e cavanhaque
+    d.ellipse([cx - 9 * s, pes - 49 * s, cx + 9 * s, pes - 30 * s],
+              fill=(240, 205, 180))
+    for i in range(4):
+        hx = cx + (-8 + i * 5) * s
+        d.ellipse([hx - 4 * s, pes - 53 * s, hx + 4 * s, pes - 44 * s],
+                  fill=(90, 40, 160))
+    for ex in (cx - 2 * s, cx + 5 * s):
+        d.ellipse([ex - 2 * s, pes - 42 * s, ex + 2 * s, pes - 35 * s],
+                  fill=(255, 255, 255))
+        d.ellipse([ex - 1 * s, pes - 41 * s, ex + 1 * s, pes - 36 * s],
+                  fill=(140, 60, 220))
+    d.rectangle([cx - 1 * s, pes - 34 * s, cx + 8 * s, pes - 32 * s],
+                fill=(90, 40, 160))
+    d.polygon([(cx + 1 * s, pes - 32 * s), (cx + 5 * s, pes - 26 * s),
+               (cx + 8 * s, pes - 32 * s)], fill=(90, 40, 160))
+    # mao aberta com garras longas (nunca soco)
+    d.ellipse([cx + 8 * s, pes - 28 * s, cx + 15 * s, pes - 21 * s],
+              fill=(240, 205, 180))
+    for i in range(3):
+        y0 = pes - (27 - i * 4) * s
+        d.line([(cx + 14 * s, y0), (cx + 26 * s, y0 - 3 * s)],
+               fill=(190, 130, 255), width=max(1, 2 * s))
 
 # banner
 img = Image.new("RGB", (256, 128))
 d = ImageDraw.Draw(img)
 fundo(d, 256, 128)
 paineis(d, 14, 60, 38, 15)
-ceifador(d, 52, 104, 1)
+darkness(d, 48, 104, 1)
 fantasma(d, 206, 82, 13)
 fonte = ImageFont.truetype(BOLD, 25)
 d.text((128, 8), "REDE FANTASMA", font=fonte, anchor="ma",
        fill=(160, 240, 255), stroke_width=2, stroke_fill=(8, 10, 40))
 fonte2 = ImageFont.truetype(BOLD, 17)
-d.text((128, 36), "CACA-VIRUS", font=fonte2, anchor="ma",
+d.text((128, 36), "CAÇADOR DE VIRUS", font=fonte2, anchor="ma",
        fill=(255, 230, 120), stroke_width=2, stroke_fill=(8, 10, 40))
 try:
     autor = ImageFont.truetype(GOTICA, 13)
@@ -84,8 +111,8 @@ img = Image.new("RGB", (48, 48))
 d = ImageDraw.Draw(img)
 fundo(d, 48, 48)
 paineis(d, 2, 30, 7, 5)
-fantasma(d, 32, 18, 10)
-ceifador(d, 14, 44, 1)
+fantasma(d, 37, 15, 8)
+darkness(d, 11, 46, 1)
 img.save("icon.png")
 
 # som do banner: arpejo chiptune original, stereo 44100, 2.4s
