@@ -1,4 +1,4 @@
-# Rede Fantasma — Caça-Vírus (3DS)
+# Rede Fantasma — Caçador de Virus (3DS)
 
 Jogo original em português brasileiro, feito por **DarknessMetal7**, inspirado
 nas mecânicas clássicas de batalha em grade com chips (estilo Mega Man Battle
@@ -6,12 +6,21 @@ Network) e nos homebrews de caça a fantasmas e vírus em ondas. Personagens,
 arte, nomes, músicas e textos são 100% nossos — nada copiado da Capcom nem de
 outro homebrew.
 
-![Título](renders/01-titulo.png)
-![Seleção de lutador](renders/02-selecao.png)
-![Luta contra fantasmas](renders/03-luta-fantasmas.png)
-![Tela Custom de chips](renders/04-custom-chips.png)
-![Chips marcados e incompatíveis](renders/11-custom-marcado.png)
-![Especial e números de dano](renders/14-virus-e-efeitos.png)
+![Título](docs/01-titulo.png)
+![Seleção de lutador](docs/02-selecao.png)
+![Luta contra fantasmas](docs/03-luta-fantasmas.png)
+![Tela Custom de chips](docs/04-custom-chips.png)
+![Chips marcados e incompatíveis](docs/11-custom-marcado.png)
+![Especial e números de dano](docs/14-virus-e-efeitos.png)
+![Seleção com os 6 amigos](docs/23-selecao-seis-amigos.png)
+![Luta do Darkness](docs/17-luta-darkness.png)
+![Mushi contra o Rei Fantasma](docs/21-luta-mushi-rei.png)
+![Loja de chips](docs/27-loja.png)
+![Confirmação de compra](docs/28-loja-confirmacao.png)
+![Chips novos na Tela de Chips](docs/29-custom-chips-novos.png)
+![Porto Neon com inimigos novos](docs/30-porto-neon-inimigos-novos.png)
+![Deserto de Silício](docs/31-deserto-de-silicio.png)
+![Trono do Rei](docs/32-trono-do-rei.png)
 
 ## O jogo
 
@@ -20,34 +29,63 @@ outro homebrew.
   lava, gelo que escorrega e **roubo de área** roubando uma coluna.
 - **Medidor de chips + Tela de Chips**: quando a barra enche, aperte **X** e escolha
   chips pela regra clássica — mesmo código, mesmo chip ou código `*`.
-  12 chips: Canhão, Espada Larga, Espada Longa, Bomba, Recupera, Trovão,
-  Fogo, Gelo, Área, Escudo, Míssil e Quebra.
+  São **48 chips** no catálogo (12 já vêm na pasta e 36 são comprados ou
+  achados em batalha), inspirados nas ideias de toda a série Battle
+  Network, com nomes, arte e textos 100% nossos: canhões (duplo, pesado),
+  espadas (curta, cruz, lâmina sombria), bombas (grande, mina oculta),
+  recuperações (Recupera+, Cura Total), trovões (raio em cadeia, chuva de
+  raios), fogos (bola, parede), gelos (estaca, nevasca), área (simples e
+  dupla), escudos (barreira, espelho), mísseis (triplo), quebras (total),
+  ventos (corte, furacão), veneno (nuvem tóxica), dreno vital, painéis de
+  lava/gelo, reparo, invocações (fantasma aliado, golem de dados, torre
+  vigia), suporte (buster turbo, passo rápido, relógio parado), meteoros,
+  eco de chip e ímã de moedas. Cada um tem código (A–E ou `*`), dano/efeito
+  próprio funcionando e ícone desenhado por código.
 - **Buster com carga**: toque em **B** para atirar, segure para o tiro forte
   que perfura. **A** usa o chip da frente da fila, **L/R** gira a fila,
   **Y** solta o especial quando a barra roxa enche.
 - **Ondas de caça**: primeiro fantasmas (os de sombra só caem para espada,
-  garra ou foice), depois vírus — capacete que se esconde e solta onda,
-  canhão, espada que teleporta, bomba em arco e curandeiro. Chips e
+  ou garra), depois vírus — capacete que se esconde e solta onda,
+  canhão, espada que teleporta, bomba em arco, curandeiro e os novos
+  **aranha de dados** (anda na diagonal e joga teia que deixa você lento),
+  **bomba viva** (avança e explode perto, sem recompensa), **ladrão de
+  moedas** (joga moeda que rouba suas moedas, mas vale 120 ao cair) e
+  **invocador sombrio** (teleporta e chama fantasmas). Chips (inclusive
+  chips novos que ainda não são seus, quando não são exclusivos da loja) e
   fragmentos de cura surgem nos seus painéis.
-- **5 fases** com chefe Rei Fantasma no fim, **modo infinito** por pontos,
-  recorde salvo no SD (`sdmc:/rede-fantasma-save.bin`).
+- **Moedas de Dados e loja**: derrotar inimigos rende moedas (fantasma 12,
+  sombra 30, vírus de 25 a 70, ladrão 120, Rei Fantasma 1000), com bônus
+  ao completar a fase — maior se terminar **sem tomar dano**. A **loja de
+  chips** abre entre as fases, pelo menu do título e pela pausa (**X**):
+  lista rolável com preço, saldo, descrição, confirmação de compra e
+  avisos de "já tem"/"moedas insuficientes" (**L/R** troca de página).
+  Preços de 250 (Espada Curta) a 2500 (Cura Total); chip comprado entra
+  na pasta e passa a aparecer na Tela de Chips.
+- **8 fases**, cada uma num cenário com fundo e paleta próprios: Beco de
+  Dados, Fornalha Binária, Lago Congelado, Floresta de Circuitos,
+  Cemitério Digital, **Porto Neon**, **Deserto de Silício** e **Trono do
+  Rei** (chefe Rei Fantasma no fim), além do **modo infinito** por pontos,
+  que também passeia pelos cenários. Recorde, moedas e pasta de chips
+  salvos no SD (`sdmc:/rede-fantasma-save.bin`) — save antigo abre sem
+  quebrar, começando com 0 moedas e os 12 chips iniciais.
 - Música chiptune e efeitos sintetizados no aparelho (sem `dspfirm.cdc`
   o jogo abre mudo, sem travar).
+- **Lutadores estilo NetNavi anime GBA SP, arte 100% nossa por código**: proporções anime, olhos grandes com brilho, capacetes/armaduras estilizadas com emblema no peito, disco de ouvido, ombreiras, luvas e botas grandes, contorno limpo e cel-shading chapado de 2–3 tons (sem degradê borrado), mantendo a identidade de cada amigo (cabelão roxo cacheado e garras do Darkness, barba do Batuta, óculos do Nuscas, boné e fones do Piu, faixa de judô do Mushi e bandana do Alex). Inimigos com olhos anime maiores e rostinho no curandeiro.
 - **Visual detalhado estilo GBA, tudo desenhado por código**: fundo da rede
   em camadas (circuitos, chuva de dados, grade em perspectiva), painéis com
   relevo, brilho de vidro, rebites e pulso de energia (rachado, buraco, lava
   e gelo com textura própria), lutadores e vírus com contorno, sombra,
   sombreamento e animação de idle/ataque/dano, HP numérico dos inimigos,
-  números de dano flutuantes, efeitos de corte/raio/cura/explosão, tremor de
-  impacto, faixa de abertura de fase, ícones desenhados para os 12 chips e
-  HUD com barras segmentadas. Na Tela de Chips, o escolhido levanta com
+  números de dano flutuantes, moedas douradas ao derrotar, efeitos de
+  corte/raio/cura/explosão/veneno, tremor de impacto, faixa com o nome do
+  cenário, ícones desenhados para os 48 chips e HUD com barras segmentadas,
+  pontos e saldo de Moedas de Dados. Na Tela de Chips, o escolhido levanta com
   marca verde e o incompatível escurece com X.
 
-## 7 lutadores jogáveis
+## 6 lutadores jogáveis
 
 | Lutador | Estilo | Especial (Y) |
 |---|---|---|
-| Ceifador | Foice e equilíbrio | Raio Deleção na coluna |
 | Darkness | Garras rápidas | Garras Sombrias em 2 colunas |
 | Batuta | Tanque, punho pesado | Onda Sísmica que racha painéis |
 | Nuscas | Velocidade e carga rápida | Apagão: congela todos |
@@ -61,6 +99,8 @@ outro homebrew.
 - **B**: buster (segure para carregar) · **A**: usar chip / confirmar
 - **X**: Tela Custom · **Y**: especial · **L/R**: girar fila de chips
 - **START**: pausa / confirmar chips · **SELECT**: voltar / desistir
+- **Na loja**: direcional escolhe, **L/R** página, **A** compra (com
+  confirmação), **B** volta / vai pra próxima fase
 
 Funciona em Old 3DS, Old 3DS XL, New 3DS, New 3DS XL, 2DS e New 2DS XL
 (`SystemMode: 64MB`, sem efeito 3D obrigatório). Requer console destravado
@@ -70,7 +110,10 @@ instale o novo.
 ## Build
 
 O GitHub Actions testa o motor no PC (`tools/teste_host.c`, jogando com
-entradas simuladas), compila o `.3dsx`/`.smdh` com devkitARM e gera o `.cia`
+entradas simuladas — incluindo save antigo, loja, compra e chip novo em
+uso — e `tools/teste_interno.c`, que confere moedas, bônus, os 48 chips,
+os inimigos e cenários novos direto no motor), compila o `.3dsx`/`.smdh`
+com devkitARM e gera o `.cia`
 com bannertool/makerom. Arte do banner/ícone e som do banner são gerados por
 `tools/gerar_arte.py` e já vão prontos no repositório.
 

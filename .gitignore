@@ -1,0 +1,9 @@
+build/
+*.elf
+*.3dsx
+*.cia
+*.smdh
+tools/bannertool
+tools/makerom
+*.ppm
+__pycache__/
