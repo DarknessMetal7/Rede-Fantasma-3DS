@@ -21,8 +21,8 @@ GFXBUILD := $(BUILD)
 ROMFS :=
 INCLUDES := include
 
-APP_TITLE := Rede Fantasma - Caca-Virus
-APP_DESCRIPTION := Batalha em grade com chips e 7 lutadores
+APP_TITLE := Rede Fantasma - Caçador de Virus
+APP_DESCRIPTION := Batalha em grade com chips e 6 lutadores
 APP_AUTHOR := DarknessMetal7
 ICON := icon.png
 
