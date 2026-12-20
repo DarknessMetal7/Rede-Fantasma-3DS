@@ -33,6 +33,7 @@ jobs:
       - name: Testar motor embutido
         run: |
           set -e
+          mkdir -p renders
           cc -O1 -Wall -Wextra -o /tmp/teste_host tools/teste_host.c source/motor.c -lm
           /tmp/teste_host
           cc -O1 -Wall -Wextra -o /tmp/teste_interno tools/teste_interno.c -lm
