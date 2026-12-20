@@ -1,5 +1,8 @@
 name: Build 3DS
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -8,47 +11,110 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: devkitpro/devkitarm
+    container:
+      image: devkitpro/devkitarm:latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Teste host (motor puro)
+      - name: Garantir citro2d e citro3d
         run: |
-          apt-get update
-          apt-get install -y gcc libc6-dev
-          mkdir -p renders
-          gcc -O2 -std=gnu99 -Wall -Wextra -o /tmp/teste_host tools/teste_host.c source/motor.c -lm
+          set -e
+          # O Rede Fantasma usa citro2d/citro3d (tela cheia + status). A imagem
+          # devkitpro/devkitarm ja costuma trazer os dois, mas se algum
+          # deles faltar, instala via dkp-pacman. Se o DEVKITPRO nao
+          # estiver definido, o make vai falhar do mesmo jeito e mostrar
+          # o motivo.
+          if [ -n "$DEVKITPRO" ] && [ ! -f "$DEVKITPRO/libctru/lib/libcitro2d.a" ]; then
+            sudo dkp-pacman -S --noconfirm 3ds-citro2d 3ds-citro3d || dkp-pacman -S --noconfirm 3ds-citro2d 3ds-citro3d
+          fi
+          ls "$DEVKITPRO/libctru/lib/libcitro2d.a" "$DEVKITPRO/libctru/lib/libcitro3d.a" 2>/dev/null || echo "citro2d/citro3d nao encontrados em \$DEVKITPRO/libctru/lib - o make vai mostrar o erro"
+
+      # Jogo redesenhado embutido: teste do motor no PC.
+      - name: Testar motor embutido
+        run: |
+          set -e
+          cc -O1 -Wall -Wextra -o /tmp/teste_host tools/teste_host.c source/motor.c -lm
           /tmp/teste_host
+          cc -O1 -Wall -Wextra -o /tmp/teste_interno tools/teste_interno.c -lm
+          /tmp/teste_interno
 
-      - name: Build (.3dsx + .smdh)
+      - name: Build 3DSX e SMDH
+        run: make
+
+      - name: Cache bannertool e makerom
+        uses: actions/cache@v4
+        id: cache-tools
+        with:
+          path: |
+            tools/bannertool
+            tools/makerom
+          # A chave muda se o workflow mudar, ai as ferramentas sao
+          # baixadas/compiladas de novo. Sem cache (primeira execucao
+          # ou cache expirado), o passo seguinte instala tudo.
+          key: 3ds-tools-bannertool-1.2.2-projectctr-${{ hashFiles('.github/workflows/build.yml') }}
+
+      - name: Instalar bannertool e makerom
+        if: steps.cache-tools.outputs.cache-hit != 'true'
         run: |
-          export DEVKITPRO=/opt/devkitpro
-          export DEVKITARM=/opt/devkitpro/devkitARM
-          make
-          ls -lh RedeFantasma3DS.3dsx RedeFantasma3DS.smdh
+          set -e
+          mkdir -p tools
+          curl -fL https://github.com/Epicpkmn11/bannertool/releases/download/v1.2.2/bannertool.zip -o /tmp/bannertool.zip
+          python3 -m zipfile -e /tmp/bannertool.zip /tmp/bannertool
+          cp /tmp/bannertool/linux-x86_64/bannertool tools/bannertool
+          chmod +x tools/bannertool
+          rm -rf /tmp/Project_CTR
+          git clone --recursive --depth 1 https://github.com/3DSGuy/Project_CTR.git /tmp/Project_CTR
+          make -C /tmp/Project_CTR/makerom deps -j2
+          make -C /tmp/Project_CTR/makerom program -j2
+          cp /tmp/Project_CTR/makerom/bin/makerom tools/makerom
+          chmod +x tools/makerom
+          test -x tools/bannertool
+          test -x tools/makerom
+          ls -l tools/bannertool tools/makerom
 
-      - name: Baixar bannertool e makerom
+      - name: Build CIA
         run: |
-          apt-get install -y curl unzip
-          curl -fsSL -o /tmp/bannertool.zip https://github.com/diasurgical/bannertool/releases/download/1.2.0/bannertool.zip
-          unzip -o /tmp/bannertool.zip -d /tmp/bannertool
-          install -m755 "$(find /tmp/bannertool -type f -name bannertool | head -n 1)" /usr/local/bin/bannertool
-          curl -fsSL -o /tmp/makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.3/makerom-v0.18.3-ubuntu_x86_64.zip
-          unzip -o /tmp/makerom.zip -d /tmp/makerom
-          install -m755 /tmp/makerom/makerom /usr/local/bin/makerom
+          set -e
+          export PATH="$PWD/tools:$PATH"
+          test -x tools/bannertool
+          test -x tools/makerom
+          ls -l
+          test -f RedeFantasma3DS.rsf
+          # caminhos EXATOS da raiz: find poderia pegar outro png/elf
+          BANNER=banner.png
+          ICON=icon.png
+          test -s "$BANNER"
+          test -s "$ICON"
+          echo "BANNER=$BANNER ICON=$ICON"
+          mkdir -p build
+          # Som do banner (menu HOME, so no .cia instalado): usa o
+          # banner.wav da raiz do repo (stereo 44100 Hz, <=3s).
+          # Se faltar ou estiver fora do formato, o build FALHA
+          # (nada de banner mudo). Sem romfs: jogo embutido.
+          test -s banner.wav
+          md5sum banner.wav banner.png icon.png
+          python3 -c "import wave; w=wave.open('banner.wav'); assert (w.getnchannels(),w.getframerate(),w.getsampwidth())==(2,44100,2), 'banner.wav fora do formato'; assert w.getnframes()/w.getframerate()<=3.0; print('banner.wav ok stereo 44100 16-bit')"
+          AUDIO=banner.wav
+          echo "AUDIO=$AUDIO"
+          bannertool makebanner -i "$BANNER" -a "$AUDIO" -o build/banner.bnr
+          bannertool makesmdh -s "Rede Fantasma - Caçador de Virus" -l "Rede Fantasma - Caçador de Virus" -p "DarknessMetal7" -i "$ICON" -o build/icon.icn
+          test -f build/banner.bnr
+          test -f build/icon.icn
+          ELF=RedeFantasma3DS.elf
+          test -s "$ELF"
+          echo "ELF=$ELF"
+          makerom -f cia -o RedeFantasma3DS.cia -DAPP_ENCRYPTED=false -rsf RedeFantasma3DS.rsf -target t -exefslogo -elf "$ELF" -icon build/icon.icn -banner build/banner.bnr -major 3 -minor 1 -micro 0
+          test -s RedeFantasma3DS.cia
+          test -s RedeFantasma3DS.3dsx
+          test -s RedeFantasma3DS.smdh
+          ls -lh *.cia *.3dsx *.smdh
 
-      - name: Gerar CIA
-        run: |
-          bannertool makebanner -i banner.png -a banner.wav -o banner.bin
-          bannertool makesmdh -s "Rede Fantasma" -l "Rede Fantasma" -p "DarknessMetal7" -i icon.png -o icon.bin
-          makerom -f cia -o RedeFantasma3DS.cia -elf RedeFantasma3DS.elf -rsf RedeFantasma3DS.rsf -banner banner.bin -icon icon.bin
-          ls -lh RedeFantasma3DS.cia
-
-      - uses: actions/upload-artifact@v4
+      - name: Upload artefato
+        uses: actions/upload-artifact@v4
         with:
           name: RedeFantasma3DS
-          path: |
-            RedeFantasma3DS.3dsx
-            RedeFantasma3DS.smdh
-            RedeFantasma3DS.cia
           if-no-files-found: error
+          path: |
+            *.3dsx
+            *.smdh
+            *.cia
