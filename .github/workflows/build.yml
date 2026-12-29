@@ -40,7 +40,14 @@ jobs:
           /tmp/teste_interno
 
       - name: Build 3DSX e SMDH
-        run: make
+        run: |
+          set -e
+          # Logo Team Darkness Metal da abertura (atlas embutido,
+          # sem romfs): se sumir, o build falha em vez de o jogo
+          # abrir sem logo em silencio.
+          test -s gfx/sprites.t3s
+          test -s gfx/logo_team.png
+          make
 
       - name: Cache bannertool e makerom
         uses: actions/cache@v4
@@ -104,7 +111,7 @@ jobs:
           ELF=RedeFantasma3DS.elf
           test -s "$ELF"
           echo "ELF=$ELF"
-          makerom -f cia -o RedeFantasma3DS.cia -DAPP_ENCRYPTED=false -rsf RedeFantasma3DS.rsf -target t -exefslogo -elf "$ELF" -icon build/icon.icn -banner build/banner.bnr -major 3 -minor 1 -micro 0
+          makerom -f cia -o RedeFantasma3DS.cia -DAPP_ENCRYPTED=false -rsf RedeFantasma3DS.rsf -target t -exefslogo -elf "$ELF" -icon build/icon.icn -banner build/banner.bnr -major 3 -minor 2 -micro 0
           test -s RedeFantasma3DS.cia
           test -s RedeFantasma3DS.3dsx
           test -s RedeFantasma3DS.smdh
