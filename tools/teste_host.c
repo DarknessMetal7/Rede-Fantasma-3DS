@@ -20,6 +20,8 @@ static void apertar(int campo) {
   else if (campo == 4) in.start = 1; else if (campo == 5) in.dir = 1;
   else if (campo == 6) in.baixo = 1; else if (campo == 7) in.cima = 1;
   else if (campo == 8) in.esq = 1;
+  else if (campo == 9) in.l = 1; else if (campo == 10) in.r = 1;
+  else if (campo == 11) in.select = 1;
   motor_frame(in);
   Entrada vazio = {0};
   motor_frame(vazio);
@@ -37,18 +39,49 @@ static void gravar_ppm(const char *caminho) {
   fclose(f);
 }
 static int debug_campo(const char *nome) {
-  char buf[256]; motor_debug(buf, sizeof buf);
+  char buf[512]; motor_debug(buf, sizeof buf);
   const char *p = strstr(buf, nome);
   return p ? atoi(p + strlen(nome)) : -999;
 }
 
 int main(void) {
+  /* save ANTIGO (4 inteiros) tem que abrir sem quebrar:
+     recorde e fase vem dele, moedas 0 e os 12 chips iniciais */
+  {
+    FILE *f = fopen("/tmp/rede-fantasma-save.bin", "wb");
+    int dados[4] = {0x52465031, 1234, 3, 0};
+    dados[3] = dados[0] ^ dados[1] ^ dados[2];
+    fwrite(dados, sizeof(int), 4, f); fclose(f);
+  }
+  motor_iniciar("/tmp");
+  conferir(debug_campo("recorde=") == 1234, "save antigo: recorde lido");
+  conferir(debug_campo("moedas=") == 0, "save antigo: comeca com 0 moedas");
+  conferir(debug_campo("chips=") == 12, "save antigo: 12 chips iniciais");
+  remove("/tmp/rede-fantasma-save.bin");
   motor_iniciar("/tmp");
   quadros(30, (Entrada){0});
   conferir(debug_campo("estado=") == 0, "abre no titulo");
   gravar_ppm("renders/01-titulo.ppm");
   quadros(37, (Entrada){0});
   gravar_ppm("renders/07-titulo-novo.ppm");
+
+  /* loja pelo menu: ja tem / sem dinheiro nao compra */
+  apertar(6); apertar(6); apertar(6); /* desce ate LOJA DE CHIPS */
+  apertar(0);
+  conferir(debug_campo("estado=") == 7, "titulo -> loja de chips");
+  conferir(debug_campo("chips=") == 12, "loja mostra pasta com 12 chips");
+  apertar(0); /* chip 0 ja e da pasta */
+  conferir(debug_campo("estado=") == 7 && debug_campo("chips=") == 12,
+           "comprar chip que ja tem: nao compra");
+  apertar(10); apertar(10); /* R: pagina ate o chip 12 (300 moedas) */
+  conferir(debug_campo("loja_sel=") == 12, "L/R pagina na loja");
+  apertar(0); /* sem moedas: nao entra na confirmacao nem compra */
+  conferir(debug_campo("estado=") == 7 && debug_campo("chips=") == 12 &&
+           debug_campo("moedas=") == 0, "sem dinheiro: nao compra");
+  gravar_ppm("renders/27-loja.ppm");
+  apertar(1); /* B volta ao titulo */
+  conferir(debug_campo("estado=") == 0, "loja -> volta ao titulo");
+  apertar(7); apertar(7); apertar(7); /* menu de volta ao NOVO JOGO */
 
   /* ajuda: desce ate COMO JOGAR, abre e volta */
   apertar(6); apertar(6); apertar(0);
@@ -62,15 +95,18 @@ int main(void) {
   apertar(0); /* A: novo jogo -> selecao */
   conferir(debug_campo("estado=") == 2, "titulo -> selecao de personagem");
   gravar_ppm("renders/02-selecao.ppm");
-  apertar(5); /* Darkness (indice 1) */
+  /* Darkness e o primeiro dos 6 lutadores (indice 0) */
   quadros(14, (Entrada){0});
   gravar_ppm("renders/08-selecao-darkness.ppm");
-  apertar(5);
-  apertar(8);
+  apertar(5); /* Batuta */
+  apertar(6); /* Piu (grade 3x2) */
+  apertar(7); /* volta ao Batuta */
+  apertar(8); /* Darkness de novo */
   conferir(debug_campo("estado=") == 2, "navega na selecao sem sair");
   apertar(0); /* confirma personagem -> luta */
   conferir(debug_campo("estado=") == 3, "selecao -> luta");
   conferir(debug_campo("hp=") > 0, "jogador com HP");
+  conferir(debug_campo("pers=") == 0, "Darkness e o primeiro lutador");
   quadros(28, (Entrada){0});
   gravar_ppm("renders/09-faixa-da-fase.ppm");
   quadros(212, (Entrada){0});
@@ -142,8 +178,67 @@ int main(void) {
   int estado_final = debug_campo("estado=");
   conferir(estado_final == 3 || estado_final == 6,
            "sessao longa termina em luta ou fim, sem travar");
+  conferir(debug_campo("pontos=") > 0, "derrotou inimigos na sessao");
+  conferir(debug_campo("moedas=") > 0,
+           "ganhou Moedas de Dados derrotando inimigos");
   gravar_ppm("renders/06-sessao-longa.ppm");
-  char buf[256]; motor_debug(buf, sizeof buf);
+
+  /* compra de verdade: save novo com 20000 moedas, compra os
+     chips 12..23 na loja (confirmacao A + A) e usa um chip novo */
+  {
+    FILE *f = fopen("/tmp/rede-fantasma-save.bin", "wb");
+    int dados[8];
+    dados[0] = 0x52465031; dados[1] = 0; dados[2] = 1;
+    dados[3] = dados[0] ^ dados[1] ^ dados[2];
+    dados[4] = 20000; dados[5] = 0xFFF; dados[6] = 0;
+    dados[7] = dados[0] ^ dados[4] ^ dados[5] ^ dados[6] ^ 0x4C4F4A41;
+    fwrite(dados, sizeof(int), 8, f); fclose(f);
+  }
+  motor_iniciar("/tmp");
+  conferir(debug_campo("moedas=") == 20000, "save novo: moedas lidas");
+  quadros(5, (Entrada){0});
+  apertar(6); apertar(6); apertar(6); apertar(0); /* loja */
+  conferir(debug_campo("estado=") == 7, "loja de novo p/ comprar");
+  conferir(debug_campo("loja_sel=") == 12, "cursor continua no chip 12");
+  for (int i = 0; i < 12; i++) {
+    apertar(0); /* abre confirmacao */
+    if (i == 0) gravar_ppm("renders/28-loja-confirmacao.ppm");
+    apertar(0); /* confirma a compra */
+    apertar(6); /* proximo chip */
+  }
+  conferir(debug_campo("chips=") == 24, "comprou 12 chips novos (24 na pasta)");
+  conferir(debug_campo("moedas=") < 20000, "saldo caiu com as compras");
+  apertar(1); /* volta ao titulo */
+  apertar(7); apertar(7); apertar(7); /* NOVO JOGO */
+  apertar(0); /* selecao */
+  apertar(0); /* luta */
+  conferir(debug_campo("estado=") == 3, "nova luta apos comprar chips");
+  for (int i = 0; i < 1200 && debug_campo("custom=") < 720; i++) {
+    if (i % 90 == 0) apertar(i % 180 == 0 ? 6 : 7);
+    Entrada t = {0}; t.b = (i % 20 < 3);
+    motor_frame(t);
+    if (debug_campo("estado=") != 3) break;
+  }
+  conferir(debug_campo("custom=") >= 720, "barra de chips enche de novo");
+  apertar(2); /* X: tela de chips */
+  conferir(debug_campo("estado=") == 4, "tela de chips com pasta nova");
+  gravar_ppm("renders/29-custom-chips-novos.ppm");
+  {
+    int pos = -1;
+    const char *nomes[5] = {"mao0=", "mao1=", "mao2=", "mao3=", "mao4="};
+    for (int i = 0; i < 5; i++)
+      if (debug_campo(nomes[i]) >= 12) { pos = i; break; }
+    conferir(pos >= 0, "chip comprado aparece na Tela de Chips");
+    for (int i = 0; i < pos; i++) apertar(5);
+    apertar(0); /* marca o chip novo */
+    apertar(4); /* START confirma */
+    conferir(debug_campo("fila=") > 0 && debug_campo("fila0=") >= 12,
+             "chip novo entra na fila");
+    apertar(0); /* A usa o chip novo */
+    quadros(60, (Entrada){0});
+    conferir(debug_campo("estado=") == 3, "chip novo usado sem travar");
+  }
+  char buf[512]; motor_debug(buf, sizeof buf);
   printf("debug: %s\n", buf);
   printf(falhas ? "TESTE HOST: %d FALHAS\n" : "TESTE HOST OK\n", falhas);
   return falhas ? 1 : 0;

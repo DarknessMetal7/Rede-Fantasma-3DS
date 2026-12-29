@@ -357,19 +357,31 @@ static const Cenario CENARIOS[TOTAL_FASES] = {
 typedef struct {
   int ativo, tipo, col, lin, hp, hp_max, timer, estado, flash, congela;
   int veneno; /* dano aos poucos */
+  int recem_nascido; /* nasceu neste quadro: loop dos inimigos
+                        so vale do quadro seguinte */
   float x, y; /* posicao suave em pixels */
 } Inimigo;
 typedef struct {
   int ativo, dono, col, lin, dano, tipo; float x, y, vx, vy;
   int alvo; /* indice do inimigo (missil/nota) */
   int efeito; /* 1 congela 2 empurra 3 lava 4 veneno */
+  unsigned acertou; /* mascara dos 8 inimigos ja acertados:
+                       perfurante acerta 1x cada, nao todo quadro */
+  unsigned ordem; /* ordem de disparo: o loop dos tiros resolve
+                     do mais velho pro mais novo, nao pelo slot
+                     livre que cada um ocupou ao nascer */
 } Tiro;
 typedef struct { int ativo; float x, y, vx, vy; int vida; uint32_t cor; } Particula;
 typedef struct { int ativo, col, lin, chip; } Item; /* chip -1 = bugfrag */
 typedef struct { int ativo, valor, vida; float x, y; uint32_t cor; } Numero;
 enum { EF_ANEL, EF_CORTE, EF_RAIO, EF_CRUZ, EF_FLASH };
 typedef struct { int ativo, tipo, vida, max; float x, y; uint32_t cor; } Efeito;
-typedef struct { int ativo, col, lin, timer, dano; } Mina;
+typedef struct {
+  int ativo, col, lin, timer, dano;
+  unsigned ordem; /* ordem de plantio: o loop das minas resolve
+                     da mais velha pra mais nova, nao pelo slot
+                     livre que cada uma ocupou ao nascer */
+} Mina;
 
 static int estado, quadro;
 static Entrada ant;
@@ -382,6 +394,12 @@ static int rnd_n(int n) { return n > 0 ? (int)(rnd() % (unsigned)n) : 0; }
 
 static int menu_sel, modo_infinito, pers_sel;
 static int fase, pontuacao, recorde, fase_liberada;
+/* Continuar: checkpoint do inicio da fase da campanha onde o
+   jogador parou (lutador, fase, pontos e HP daquele momento).
+   cont_fase 0 = sem Continuar; cont_pers -1 = save antigo, que
+   so sabia a fase liberada (escolhe o lutador e entra nela). */
+static int cont_pers = -1, cont_fase, cont_pontos, cont_hp;
+static int continuar_pendente; /* selecao veio do Continuar */
 /* dinheiro e loja: Moedas de Dados ganhas derrotando inimigos */
 static int moedas, moedas_ganhas_fase, moedas_ganhas_partida;
 static int ultimo_bonus, dano_na_fase;
@@ -391,21 +409,42 @@ static int loja_msg_timer; static char loja_msg[64];
 static int barreira_hp, reflexo_timer, buster_timer, passo_timer;
 static int regen_timer, j_lento, aliado_tipo, aliado_timer, ultimo_chip;
 static Mina minas[6];
+static unsigned mina_ordem; /* carimbo de plantio da proxima mina */
 static int jogador, j_col, j_lin, j_hp, j_hp_max, j_flash, j_invuln;
 static float j_x, j_y;
 static int mover_cd, tiro_cd, carregando, carga, especial_medidor;
+static int b_espera_soltar; /* B segurado fora da luta nao atira */
 static int paineis[6][3], painel_timer[6][3], area_extra, area_timer;
 static Inimigo inimigos[8];
 static Tiro tiros[32];
+static unsigned tiro_ordem; /* carimbo de disparo do proximo tiro */
 static Particula particulas[96];
 static Numero numeros[24];
 static Efeito efeitos[24];
 static int j_ataque, j_movendo, tremor, faixa_timer;
 static char faixa_txt[48];
 static Item itens[6];
+static int drops_adiados[8], drops_adiados_n; /* sorte do drop
+   que nao tinha slot no chao na morte antes do passo: nasce
+   depois da coleta do mesmo quadro, se ela liberar um slot */
+/* item/mina guardados no fechamento da fase pra nascer na
+   proxima: a fase fecha no quadro em que a cota bate, sem
+   chance de coletar o drop do ultimo inimigo. Fila de chips e
+   efeitos beneficos ainda ativos tambem atravessam a loja com
+   o restante (recurso pago/ganho nao some na troca); a
+   lentidao, debuff, limpa. */
+static Item itens_pendentes[6];
+static Mina minas_pendentes[6];
+static int pendentes_da_fase;
 static int cota_fantasmas, cota_virus, abatidos_f, abatidos_v, etapa; /* 0 fantasmas 1 virus */
 static int spawn_timer, custom_medidor, escudo_timer, fim_timer, vitoria;
+static int rei_pendente; /* fase final: o Rei ainda nao nasceu */
 static int fila_chips[5], fila_n;            /* chips prontos p/ usar (A) */
+static int pend_fila_chips[5], pend_fila_n;
+static int pend_barreira_hp, pend_reflexo_timer, pend_buster_timer;
+static int pend_passo_timer, pend_regen_timer, pend_escudo_timer;
+static int pend_aliado_tipo, pend_aliado_timer;
+static int pend_area_extra, pend_area_timer, pend_custom_medidor;
 static int mao_chip[5], mao_codigo[5], mao_sel[5], mao_cursor;
 static int aviso_timer; static char aviso[48];
 static char status_txt[256];
@@ -414,6 +453,22 @@ static int musica_pedida = -1, som_fila[16], som_n;
 static void som(int id) { if (som_n < 16) som_fila[som_n++] = id; }
 static void avisar(const char *s) {
   snprintf(aviso, sizeof aviso, "%s", s); aviso_timer = 110;
+}
+/* Sair da luta (loja/fase nova, pausa, tela Custom) cancela a
+   carga do buster: segurar o B no fechamento e soltar depois
+   disparava sem apertar na luta nova, e o B de sair da loja
+   virava tiro ao soltar. O B segurado so volta a valer depois
+   de solto uma vez dentro da luta; B ja solto no quadro de
+   sair (tiro carregado + X/START juntos) nao espera nada,
+   senao o primeiro B ao voltar era engolido. Tiros em voo ja
+   encerram com a arena (iniciar_fase apaga) e a
+   invulnerabilidade atravessa a loja com o restante, igual
+   escudo/barreira. */
+static void cancelar_carga_buster_ex(int b_segurado) {
+  carregando = 0; carga = 0; b_espera_soltar = b_segurado;
+}
+static void cancelar_carga_buster(void) {
+  cancelar_carga_buster_ex(1);
 }
 
 /* ---------- geometria da grade 6x3 ---------- */
@@ -425,6 +480,173 @@ static void explodir(float x, float y, uint32_t c, int n);
 static void numero_flutuante(float x, float y, int valor, uint32_t cor);
 static int limite_col_jogador(void) {
   int l = 2 + area_extra; return l > 4 ? 4 : l;
+}
+/* Destino de inimigo: dentro da grade, sem buraco, sem cair no
+   painel exato do jogador e sem empilhar em outro inimigo. Vale
+   pro movimento proprio e pro nascimento; invasao deliberada
+   (fantasma, espada na frente, bomba viva) pode entrar na area
+   do jogador, mas nunca no painel dele nem em buraco. */
+static int painel_livre_inimigo(const Inimigo *e, int col, int lin) {
+  if (col < 0 || col > 5 || lin < 0 || lin > 2) return 0;
+  if (paineis[col][lin] == P_BURACO) return 0;
+  if (col == j_col && lin == j_lin) return 0;
+  for (int i = 0; i < 8; i++)
+    if (&inimigos[i] != e && inimigos[i].ativo &&
+        inimigos[i].col == col && inimigos[i].lin == lin) return 0;
+  return 1;
+}
+static int mover_inimigo(Inimigo *e, int col, int lin) {
+  if (!painel_livre_inimigo(e, col, lin)) return 0;
+  e->col = col; e->lin = lin;
+  return 1;
+}
+/* Destino do jogador: dentro da area dele, sem buraco e sem
+   terminar no painel exato de um inimigo (espelho da regra dos
+   inimigos). Vale pro passo, pro escorregao no gelo e pra volta
+   quando a area roubada expira. */
+static int painel_livre_jogador(int col, int lin) {
+  if (col < 0 || col > limite_col_jogador() || lin < 0 || lin > 2)
+    return 0;
+  if (paineis[col][lin] == P_BURACO) return 0;
+  for (int i = 0; i < 8; i++)
+    if (inimigos[i].ativo && inimigos[i].col == col &&
+        inimigos[i].lin == lin) return 0;
+  return 1;
+}
+/* Painel de item (fragmento/chip): alcancavel de verdade --
+   dentro da area, sem buraco, sem painel exato de inimigo, sem
+   lava, sem empilhar em outro item e fora do painel do jogador
+   (a coleta so acontece ao pisar). Sem painel assim, cai pra
+   area permanente sem buraco nem outro item; sem nenhum, o
+   drop nao nasce em vez de ficar preso onde o jogador nunca
+   pisa (item ja nascido espera painel livre, nao some). */
+static int escolher_painel_item(int ignorar, int *col, int *lin) {
+  int cols[15], lins[15], n = 0;
+  for (int c = 0; c <= limite_col_jogador(); c++)
+    for (int l = 0; l < 3; l++) {
+      if (!painel_livre_jogador(c, l)) continue;
+      if (paineis[c][l] == P_LAVA) continue;
+      if (c == j_col && l == j_lin) continue;
+      int ocupado = 0;
+      for (int k = 0; k < 6; k++)
+        if (k != ignorar && itens[k].ativo && itens[k].col == c &&
+            itens[k].lin == l) ocupado = 1;
+      if (!ocupado) { cols[n] = c; lins[n] = l; n++; }
+    }
+  if (!n)
+    for (int c = 0; c <= 2; c++)
+      for (int l = 0; l < 3; l++) {
+        if (paineis[c][l] == P_BURACO) continue;
+        int ocupado = 0;
+        for (int k = 0; k < 6; k++)
+          if (k != ignorar && itens[k].ativo && itens[k].col == c &&
+              itens[k].lin == l) ocupado = 1;
+        if (!ocupado) { cols[n] = c; lins[n] = l; n++; }
+      }
+  if (!n) return 0;
+  int k = rnd_n(n);
+  *col = cols[k]; *lin = lins[k];
+  return 1;
+}
+/* Item ja nascido tambem nao pode ficar preso depois: o painel
+   dele pode virar buraco (rachado que quebra) ou lava, um
+   inimigo pode pisar no painel exato dele, ou a coluna pode
+   deixar de ser do jogador. Nesses casos ele volta pra um
+   painel alcancavel de verdade; sem painel assim neste quadro,
+   fica onde esta e tenta de novo no proximo (buraco se recupera,
+   inimigo anda) em vez de sumir ou teletransportar sem parar
+   entre paineis ruins. Item no painel do jogador (fila cheia)
+   e em rachado/gelo continua coletavel e nao se mexe. */
+static void resgatar_itens_presos(void) {
+  for (int k = 0; k < 6; k++) if (itens[k].ativo) {
+    int c = itens[k].col, l = itens[k].lin;
+    int preso = c > limite_col_jogador() ||
+                paineis[c][l] == P_BURACO ||
+                paineis[c][l] == P_LAVA;
+    for (int i = 0; i < 8 && !preso; i++)
+      if (inimigos[i].ativo && inimigos[i].col == c &&
+          inimigos[i].lin == l) preso = 1;
+    if (!preso) continue;
+    int ic, il;
+    if (!escolher_painel_item(k, &ic, &il)) continue;
+    /* so aceita destino alcancavel de verdade: o fallback de
+       nascimento pode cair em lava/inimigo/painel do jogador */
+    if (!painel_livre_jogador(ic, il) ||
+        paineis[ic][il] == P_LAVA ||
+        (ic == j_col && il == j_lin)) continue;
+    itens[k].col = ic; itens[k].lin = il;
+  }
+}
+/* Painel de mina: inimigo de verdade (coluna roubada nao
+   conta), pisavel (buraco nao recebe inimigo, entao mina la
+   nunca dispara ao pisar), sem outra mina e sem inimigo em
+   cima (senao ela explode no resgate em vez de esperar o
+   passo). Prefere a mesma linha e a coluna mais perto da
+   original; lava serve, inimigo pisa e dispara. */
+static int escolher_painel_mina(int ignorar, int pref_col,
+                                int pref_lin, int *col, int *lin) {
+  int melhor = 999;
+  for (int c = limite_col_jogador() + 1; c < 6; c++)
+    for (int l = 0; l < 3; l++) {
+      if (paineis[c][l] == P_BURACO) continue;
+      int ocupado = 0;
+      for (int k = 0; k < 6; k++)
+        if (k != ignorar && minas[k].ativo && minas[k].col == c &&
+            minas[k].lin == l) ocupado = 1;
+      for (int i = 0; i < 8; i++)
+        if (inimigos[i].ativo && inimigos[i].col == c &&
+            inimigos[i].lin == l) ocupado = 1;
+      if (ocupado) continue;
+      int nota = abs(l - pref_lin) * 10 + abs(c - pref_col);
+      if (nota < melhor) { melhor = nota; *col = c; *lin = l; }
+    }
+  return melhor != 999;
+}
+/* Mina ja plantada tambem nao pode ficar presa depois: o
+   painel dela pode virar buraco, ou a AREA/DUPLA pode roubar
+   a coluna dela (a mina expira em 420 quadros e a area dura
+   600, entao ela estouraria no territorio do jogador sem
+   esperar inimigo nenhum). Volta pra um painel inimigo
+   pisavel; sem painel assim neste quadro, fica onde esta e
+   tenta de novo no proximo em vez de sumir. Mina em lava,
+   rachado ou gelo continua disparando ao pisar e nao se mexe. */
+static void resgatar_minas_presas(void) {
+  for (int k = 0; k < 6; k++) if (minas[k].ativo) {
+    int c = minas[k].col, l = minas[k].lin;
+    if (c > limite_col_jogador() && paineis[c][l] != P_BURACO)
+      continue;
+    int mc, ml;
+    if (escolher_painel_mina(k, c, l, &mc, &ml)) {
+      minas[k].col = mc; minas[k].lin = ml;
+    }
+  }
+}
+/* Recuo/reposicao aleatoria so em painel inimigo de verdade
+   (coluna roubada nao conta); sem painel valido, fica onde esta
+   em vez de cair em buraco ou na area do jogador. */
+static void reposicionar_inimigo(Inimigo *e, int col_min, int col_max) {
+  int cols[18], lins[18], n = 0;
+  if (col_min <= limite_col_jogador()) col_min = limite_col_jogador() + 1;
+  if (col_max > 5) col_max = 5;
+  for (int c = col_min; c <= col_max; c++)
+    for (int l = 0; l < 3; l++)
+      if (painel_livre_inimigo(e, c, l)) {
+        cols[n] = c; lins[n] = l; n++;
+      }
+  if (!n && (paineis[e->col][e->lin] == P_BURACO ||
+             (e->col == j_col && e->lin == j_lin))) {
+    /* resgate: painel atual impossivel e nenhum painel inimigo
+       livre; a coluna livre mais a direita e melhor que ficar
+       no buraco (sem atravessar a arena inteira) */
+    for (int c = 5; c >= 0 && !n; c--)
+      for (int l = 0; l < 3; l++)
+        if (painel_livre_inimigo(e, c, l)) {
+          cols[n] = c; lins[n] = l; n++;
+        }
+  }
+  if (!n) return;
+  int k = rnd_n(n);
+  e->col = cols[k]; e->lin = lins[k];
 }
 static int cenario_atual(void) {
   if (!modo_infinito) return fase >= 1 && fase <= TOTAL_FASES ? fase - 1 : 0;
@@ -448,6 +670,114 @@ static int chip_aleatorio_tem(void) {
   int lista[TOTAL_CHIPS], n = 0;
   for (int i = 0; i < TOTAL_CHIPS; i++) if (chip_tem(i)) lista[n++] = i;
   return n ? lista[rnd_n(n)] : 0;
+}
+/* Chip do drop sorteado: fragmento (sorte 0), chip novo que
+   nao seja exclusivo da loja (desbloqueando ao coletar) ou
+   chip da pasta. */
+static int sortear_chip_drop(int sorte) {
+  if (sorte == 0) return -1;
+  if (rnd_n(10) < 3) {
+    int lista[TOTAL_CHIPS], n = 0;
+    for (int c = 0; c < TOTAL_CHIPS; c++)
+      if (!chip_tem(c) && !CHIPS[c].so_loja) lista[n++] = c;
+    return n ? lista[rnd_n(n)] : chip_aleatorio_tem();
+  }
+  return chip_aleatorio_tem();
+}
+/* Fechamento de fase: guarda item nao coletado e mina ainda
+   plantada pra proxima fase (o drop do ultimo inimigo nasce e
+   a loja abre no mesmo quadro, sem chance de pisar nele; chip
+   novo no chao so entra na pasta ao coletar, entao sumir aqui
+   era perder o desbloqueio). Fila de chips nao usada e efeitos
+   beneficos ativos (barreira, espelho, buster, passo, regen,
+   escudo, aliado, area roubada e barra de chips) tambem
+   atravessam a loja com o restante: sao recurso pago/ganho da
+   partida, igual HP e medidor especial, que ja atravessavam.
+   A lentidao e debuff e limpa na troca. Na fase final nao ha
+   proxima: chip novo entra direto na pasta e o resto se
+   encerra com o jogo. Jogo novo limpa os pendentes, nada vaza
+   de partida. */
+static void guardar_pendentes_da_fase(int ultima_fase) {
+  memset(itens_pendentes, 0, sizeof itens_pendentes);
+  memset(minas_pendentes, 0, sizeof minas_pendentes);
+  memset(pend_fila_chips, 0, sizeof pend_fila_chips);
+  pend_fila_n = 0;
+  pend_barreira_hp = pend_reflexo_timer = pend_buster_timer = 0;
+  pend_passo_timer = pend_regen_timer = pend_escudo_timer = 0;
+  pend_aliado_tipo = pend_aliado_timer = 0;
+  pend_area_extra = pend_area_timer = pend_custom_medidor = 0;
+  pendentes_da_fase = 0;
+  if (ultima_fase) {
+    for (int k = 0; k < 6; k++)
+      if (itens[k].ativo && itens[k].chip >= 0 &&
+          !chip_tem(itens[k].chip))
+        chip_dar(itens[k].chip);
+    return;
+  }
+  memcpy(itens_pendentes, itens, sizeof itens_pendentes);
+  memcpy(minas_pendentes, minas, sizeof minas_pendentes);
+  memcpy(pend_fila_chips, fila_chips, sizeof pend_fila_chips);
+  pend_fila_n = fila_n;
+  pend_barreira_hp = barreira_hp;
+  pend_reflexo_timer = reflexo_timer;
+  pend_buster_timer = buster_timer;
+  pend_passo_timer = passo_timer;
+  pend_regen_timer = regen_timer;
+  pend_escudo_timer = escudo_timer;
+  pend_aliado_tipo = aliado_tipo;
+  pend_aliado_timer = aliado_timer;
+  pend_area_extra = area_extra;
+  pend_area_timer = area_timer;
+  pend_custom_medidor = custom_medidor;
+  pendentes_da_fase = 1;
+}
+/* Restaura fila/efeitos e renasce item/mina na fase nova em
+   painel valido dela (item alcancavel fora do painel do
+   jogador, mina em painel inimigo pisavel), com chip, tempo e
+   dano que tinham. A area volta antes, pra item/mina nascerem
+   ja contando a coluna roubada. Sem painel valido o pendente
+   se encerra aqui em vez de ficar preso. */
+static void restaurar_pendentes_da_fase(void) {
+  if (!pendentes_da_fase) return;
+  pendentes_da_fase = 0;
+  memcpy(fila_chips, pend_fila_chips, sizeof fila_chips);
+  fila_n = pend_fila_n < 0 ? 0 : pend_fila_n > 5 ? 5 : pend_fila_n;
+  barreira_hp = pend_barreira_hp > 0 ? pend_barreira_hp : 0;
+  reflexo_timer = pend_reflexo_timer > 0 ? pend_reflexo_timer : 0;
+  buster_timer = pend_buster_timer > 0 ? pend_buster_timer : 0;
+  passo_timer = pend_passo_timer > 0 ? pend_passo_timer : 0;
+  regen_timer = pend_regen_timer > 0 ? pend_regen_timer : 0;
+  escudo_timer = pend_escudo_timer > 0 ? pend_escudo_timer : 0;
+  aliado_timer = pend_aliado_timer > 0 ? pend_aliado_timer : 0;
+  aliado_tipo = aliado_timer > 0 ? pend_aliado_tipo : 0;
+  area_timer = pend_area_timer > 0 ? pend_area_timer : 0;
+  area_extra = area_timer > 0
+    ? (pend_area_extra < 0 ? 0 : pend_area_extra > 2 ? 2
+       : pend_area_extra)
+    : 0;
+  custom_medidor = pend_custom_medidor < 0 ? 0
+    : pend_custom_medidor > 720 ? 720 : pend_custom_medidor;
+  for (int k = 0; k < 6; k++) if (itens_pendentes[k].ativo) {
+    int ic, il;
+    if (!escolher_painel_item(k, &ic, &il)) continue;
+    if (!painel_livre_jogador(ic, il) ||
+        paineis[ic][il] == P_LAVA ||
+        (ic == j_col && il == j_lin)) continue;
+    itens[k] = itens_pendentes[k];
+    itens[k].col = ic; itens[k].lin = il;
+  }
+  for (int k = 0; k < 6; k++) if (minas_pendentes[k].ativo) {
+    int mc, ml;
+    if (!escolher_painel_mina(k, minas_pendentes[k].col,
+                             minas_pendentes[k].lin, &mc, &ml))
+      continue;
+    minas[k] = minas_pendentes[k];
+    minas[k].col = mc; minas[k].lin = ml;
+    /* mina que atravessou e mais velha que a proxima plantada */
+    if (minas[k].ordem > mina_ordem) mina_ordem = minas[k].ordem;
+  }
+  memset(itens_pendentes, 0, sizeof itens_pendentes);
+  memset(minas_pendentes, 0, sizeof minas_pendentes);
 }
 static void ganhar_moedas(int qtd, float x, float y) {
   if (qtd <= 0) return;
@@ -510,7 +840,7 @@ static void salvar(void) {
   caminho_save(caminho, sizeof caminho);
   snprintf(tmp, sizeof tmp, "%s.tmp", caminho);
   snprintf(bak, sizeof bak, "%s.bak", caminho);
-  int dados[8];
+  int dados[13];
   dados[0] = 0x52465031; dados[1] = limitar_save(recorde);
   dados[2] = fase_liberada < 1 ? 1
              : fase_liberada > TOTAL_FASES ? TOTAL_FASES : fase_liberada;
@@ -519,6 +849,15 @@ static void salvar(void) {
   dados[5] = (int)chips_tem_lo;
   dados[6] = (int)(chips_tem_hi & ((1u << (TOTAL_CHIPS - 32)) - 1u));
   dados[7] = dados[0] ^ dados[4] ^ dados[5] ^ dados[6] ^ 0x4C4F4A41;
+  /* Continuar (extensao 2026-12-28): os 8 primeiros ints sao os
+     de sempre, versao antiga le so eles e ignora o resto */
+  dados[8] = cont_pers;
+  dados[9] = cont_fase < 0 ? 0
+             : cont_fase > TOTAL_FASES ? TOTAL_FASES : cont_fase;
+  dados[10] = limitar_save(cont_pontos);
+  dados[11] = limitar_save(cont_hp);
+  dados[12] = dados[0] ^ dados[8] ^ dados[9] ^ dados[10] ^
+              dados[11] ^ 0x434F4E54;
   /* escrita atomica igual aos outros homebrews: grava o .tmp,
      confere a escrita e so entao gira principal -> .bak -> novo.
      Nunca abre o principal com "wb" (queda de energia no meio
@@ -526,7 +865,7 @@ static void salvar(void) {
      existente (o FS do 3DS nao garante isso). */
   FILE *f = fopen(tmp, "wb");
   if (!f) return;
-  int ok = fwrite(dados, sizeof(int), 8, f) == 8;
+  int ok = fwrite(dados, sizeof(int), 13, f) == 13;
   if (fflush(f) != 0) ok = 0;
   if (fclose(f) != 0) ok = 0;
   if (!ok) { remove(tmp); return; }
@@ -546,15 +885,15 @@ static void salvar(void) {
 static int ler_save(const char *caminho) {
   FILE *f = fopen(caminho, "rb");
   if (!f) return 0;
-  int dados[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-  size_t lidos = fread(dados, sizeof(int), 8, f); fclose(f);
+  int dados[13] = {0};
+  size_t lidos = fread(dados, sizeof(int), 13, f); fclose(f);
   if (lidos < 4 || dados[0] != 0x52465031 ||
       dados[3] != (dados[0] ^ dados[1] ^ dados[2]) || dados[1] < 0)
     return 0;
   recorde = limitar_save(dados[1]);
   fase_liberada = dados[2] < 1 ? 1
                   : dados[2] > TOTAL_FASES ? TOTAL_FASES : dados[2];
-  if (lidos == 8 &&
+  if (lidos >= 8 &&
       dados[7] == (dados[0] ^ dados[4] ^ dados[5] ^ dados[6] ^ 0x4C4F4A41) &&
       dados[4] >= 0) {
     moedas = limitar_save(dados[4]);
@@ -562,10 +901,30 @@ static int ler_save(const char *caminho) {
     chips_tem_hi = (uint32_t)dados[6] & ((1u << (TOTAL_CHIPS - 32)) - 1u);
     for (int i = 0; i < 12; i++) chip_dar(i); /* iniciais sempre */
   }
+  /* Continuar: extensao com checksum proprio; corrompida, ela
+     some sem derrubar recorde/moedas/pasta. Save antigo (sem a
+     extensao) continua da fase liberada, escolhendo o lutador. */
+  cont_pers = -1; cont_fase = 0; cont_pontos = 0; cont_hp = 0;
+  if (lidos >= 13 &&
+      dados[12] == (dados[0] ^ dados[8] ^ dados[9] ^ dados[10] ^
+                    dados[11] ^ 0x434F4E54) &&
+      dados[8] >= -1 && dados[8] < 6 &&
+      dados[9] >= 0 && dados[9] <= TOTAL_FASES &&
+      dados[10] >= 0 && dados[11] >= 0) {
+    cont_pers = dados[8]; cont_fase = dados[9];
+    cont_pontos = limitar_save(dados[10]);
+    cont_hp = limitar_save(dados[11]);
+    if (cont_pers >= 0 &&
+        (cont_hp < 1 || cont_hp > PERSONAGENS[cont_pers].hp))
+      cont_hp = PERSONAGENS[cont_pers].hp;
+  } else if (fase_liberada > 1) {
+    cont_fase = fase_liberada; /* save antigo: fase, sem lutador */
+  }
   return 1;
 }
 static void carregar(void) {
   recorde = 0; fase_liberada = 1; moedas = 0;
+  cont_pers = -1; cont_fase = 0; cont_pontos = 0; cont_hp = 0;
   chips_tem_lo = 0; chips_tem_hi = 0;
   for (int i = 0; i < 12; i++) chip_dar(i); /* pasta inicial */
   char caminho[320], bak[336];
@@ -599,12 +958,17 @@ static void iniciar_fase(int f) {
   if (f >= 7) { paineis[4][2] = P_LAVA; paineis[1][2] = P_RACHADO; }
   if (f >= 8) { paineis[5][1] = P_LAVA; paineis[2][0] = P_RACHADO; }
   memset(inimigos, 0, sizeof inimigos);
-  memset(tiros, 0, sizeof tiros);
+  memset(tiros, 0, sizeof tiros); /* tiro em voo e da arena */
   memset(itens, 0, sizeof itens);
+  drops_adiados_n = 0;
+  cancelar_carga_buster();
+  tiro_cd = 0; mover_cd = 0; j_flash = 0;
   area_extra = 0; area_timer = 0; escudo_timer = 0;
+  rei_pendente = !modo_infinito && f >= TOTAL_FASES;
   custom_medidor = 0; spawn_timer = 40;
   j_col = 1; j_lin = 1;
   j_x = centro_x(j_col); j_y = centro_y(j_lin);
+  restaurar_pendentes_da_fase(); /* drop/mina/fila/efeitos */
   char buf[64];
   snprintf(buf, sizeof buf, "FASE %d - CACE %d FANTASMAS!", f, cota_fantasmas);
   if (modo_infinito) snprintf(buf, sizeof buf, "MODO INFINITO - SOBREVIVA!");
@@ -613,17 +977,43 @@ static void iniciar_fase(int f) {
   else mostrar_faixa(CENARIOS[f - 1].nome);
   memset(numeros, 0, sizeof numeros);
   memset(efeitos, 0, sizeof efeitos);
+  /* particula tambem e da arena: sem apagar, a faisca da
+     explosao final congelava na loja e voltava caindo na
+     fase nova (pose/tremor ja zeravam aqui) */
+  memset(particulas, 0, sizeof particulas);
   j_ataque = 0; j_movendo = 0; tremor = 0;
   musica_pedida = (f >= TOTAL_FASES && !modo_infinito) ? 2 : 1;
 }
-static void iniciar_jogo(void) {
+static void iniciar_partida(int fase_ini, int pontos, int hp) {
   jogador = pers_sel;
-  j_hp_max = PERSONAGENS[jogador].hp; j_hp = j_hp_max;
-  pontuacao = 0; especial_medidor = 0; fila_n = 0;
+  j_hp_max = PERSONAGENS[jogador].hp;
+  j_hp = hp > 0 && hp <= j_hp_max ? hp : j_hp_max;
+  pontuacao = pontos; especial_medidor = 0; fila_n = 0;
   moedas_ganhas_partida = 0; ultimo_chip = -1;
   j_flash = 0; j_invuln = 0; carregando = 0; carga = 0;
-  iniciar_fase(1);
+  pendentes_da_fase = 0; /* nada vaza de uma partida pra outra */
+  continuar_pendente = 0;
+  if (!modo_infinito) {
+    /* checkpoint do Continuar: inicio desta fase, do jeito que
+       entrou nela (morrer/desistir/fechar retoma daqui) */
+    cont_pers = jogador; cont_fase = fase_ini;
+    cont_pontos = pontuacao; cont_hp = j_hp;
+    salvar();
+  }
+  iniciar_fase(fase_ini);
   estado = T_LUTA;
+}
+static void iniciar_jogo(void) { iniciar_partida(1, 0, 0); }
+static void iniciar_continuar(void) {
+  modo_infinito = 0;
+  if (cont_pers >= 0) {
+    pers_sel = cont_pers;
+    iniciar_partida(cont_fase, cont_pontos, cont_hp);
+  } else {
+    /* save antigo: escolhe o lutador e entra na fase liberada */
+    continuar_pendente = 1;
+    estado = T_SELECAO;
+  }
 }
 static int inimigo_hp_base(int tipo) {
   switch (tipo) {
@@ -649,17 +1039,22 @@ static void nascer_tipo(int tipo) {
   int slot = -1;
   for (int i = 0; i < 8; i++) if (!inimigos[i].ativo) { slot = i; break; }
   if (slot < 0) return;
-  int col = 3 + rnd_n(3), lin = rnd_n(3);
-  if (tipo == E_LADRAO) col = 5;
-  if (tipo == E_EXPLOSIVO) col = 5;
-  for (int t = 0; t < 12; t++) {
-    int ocupado = 0;
-    for (int i = 0; i < 8; i++)
-      if (inimigos[i].ativo && inimigos[i].col == col && inimigos[i].lin == lin)
-        ocupado = 1;
-    if (!ocupado && paineis[col][lin] != P_BURACO) break;
-    col = 3 + rnd_n(3); lin = rnd_n(3);
-  }
+  /* nasce so em painel inimigo de verdade (area roubada nao
+     conta), livre e sem buraco; ladrao/bomba viva preferem a
+     coluna 5. Sem painel valido, nao nasce neste quadro em vez
+     de aparecer em buraco, na area do jogador ou empilhado. */
+  int cols[9], lins[9], n = 0;
+  int preferida = (tipo == E_LADRAO || tipo == E_EXPLOSIVO) ? 5 : -1;
+  for (int passada = 0; passada < 2 && !n; passada++)
+    for (int c = limite_col_jogador() + 1; c < 6; c++) {
+      if (preferida >= 0 && passada == 0 && c != preferida) continue;
+      for (int l = 0; l < 3; l++)
+        if (painel_livre_inimigo(NULL, c, l)) {
+          cols[n] = c; lins[n] = l; n++;
+        }
+    }
+  if (!n) return;
+  int k = rnd_n(n), col = cols[k], lin = lins[k];
   Inimigo *e = &inimigos[slot];
   memset(e, 0, sizeof *e);
   e->ativo = 1; e->tipo = tipo; e->col = col; e->lin = lin;
@@ -667,15 +1062,30 @@ static void nascer_tipo(int tipo) {
   e->hp_max = e->hp = inimigo_hp_base(tipo) + (fase - 1) * 15 +
                       (modo_infinito ? pontuacao / 4000 * 10 : 0);
   e->timer = 50 + rnd_n(70);
+  e->recem_nascido = 1;
   explodir(e->x, e->y - 16, COR(170, 220, 255), 8);
 }
 static void nascer_inimigo(void) {
   int tipo;
-  if (etapa == 0) {
+  if (etapa == 0 && !(modo_infinito && abatidos_f >= 12)) {
+    /* infinito: a cota 9999 nunca vira a etapa, entao depois dos
+       12 primeiros fantasmas a mistura de virus entra (senao era
+       fantasma pra sempre, sem sombra nem virus nenhum) */
     tipo = (fase >= 2 && rnd_n(4) == 0) ? E_SOMBRA : E_FANTASMA;
-  } else if (!modo_infinito && fase >= TOTAL_FASES &&
-             abatidos_v == cota_virus - 1 && !inimigos_vivos()) {
-    tipo = E_REI;
+  } else if (rei_pendente && abatidos_v >= cota_virus - 1) {
+    /* o Rei e o ultimo da fase final: nasce ao chegar em
+       cota-1 mesmo com virus vivos (antes so nascia com o
+       campo limpo exatamente em cota-1, e matar os ultimos
+       com companhia viva pulava o chefao e zerava sem ele;
+       dano em todos tambem saltava de cota-2 pra cota).
+       So deixa de estar pendente quando nasce de verdade:
+       sem painel livre, tenta de novo no proximo quadro e
+       a fase nao fecha antes dele (etapa_completa) */
+    nascer_tipo(E_REI);
+    for (int i = 0; i < 8; i++)
+      if (inimigos[i].ativo && inimigos[i].tipo == E_REI)
+        rei_pendente = 0;
+    return;
   } else {
     /* virus liberados conforme a fase (novos: aranha, bomba viva,
        ladrao de moedas e invocador) */
@@ -689,16 +1099,52 @@ static void nascer_inimigo(void) {
   }
   nascer_tipo(tipo);
 }
-static void dano_inimigo_ex(int i, int dano, int corpo_a_corpo,
-                            int ignora_defesa) {
+/* morte solta as referencias ao slot na hora: o nascimento
+   reusa o primeiro slot livre, ate no mesmo quadro (mina/
+   chip matam antes do nascimento), e sem isto o perfurante
+   atravessava o recem-nascido ileso (bit `acertou` do morto)
+   e o guiado (missil/aliado/nota) trocava de alvo pro
+   recem-nascido que ele nao mirou. Soltando na morte, o
+   perfurante acerta 1x quem nascer na linha dele e o guiado
+   segue reto. Reflexo nao guarda referencia (mira na hora). */
+static void soltar_referencias_slot(int i) {
+  for (int k = 0; k < 32; k++) {
+    tiros[k].acertou &= ~(1u << i);
+    if (tiros[k].tipo == 6 && tiros[k].alvo == i)
+      tiros[k].alvo = -1;
+  }
+}
+/* Drop sorteado com os 6 itens no chao numa morte antes do
+   passo (mina, reflexo da lava): a coleta do mesmo quadro
+   libera um slot so depois da morte, e o drop legitimo
+   nasce nele -- igual ao chip que mata depois da coleta.
+   Sem slot liberado (sem passo, fila cheia, cota fechada
+   sem coleta) o teto vale e o drop nao nasce, sem virar
+   um setimo item pendente no fechamento. */
+static void nascer_drops_adiados(void) {
+  for (int d = 0; d < drops_adiados_n; d++)
+    for (int k = 0; k < 6; k++) if (!itens[k].ativo) {
+      int ic, il;
+      if (!escolher_painel_item(k, &ic, &il)) break;
+      itens[k].ativo = 1; itens[k].col = ic; itens[k].lin = il;
+      itens[k].chip = sortear_chip_drop(drops_adiados[d]);
+      break;
+    }
+  drops_adiados_n = 0;
+}
+/* devolve o dano de verdade (0 se a defesa bloqueou, no maximo o
+   HP que o alvo tinha): quem drena vida cura pelo que tirou */
+static int dano_inimigo_ex(int i, int dano, int corpo_a_corpo,
+                           int ignora_defesa) {
   Inimigo *e = &inimigos[i];
-  if (!e->ativo || dano <= 0) return;
+  if (!e->ativo || dano <= 0) return 0;
   if (!ignora_defesa && e->tipo == E_SOMBRA && !corpo_a_corpo) {
-    avisar("SOMBRA: SÓ ESPADA OU GARRA!"); som(8); return;
+    avisar("SOMBRA: SÓ ESPADA OU GARRA!"); som(8); return 0;
   }
   if (!ignora_defesa && e->tipo == E_CAPACETE && e->estado == 0) {
-    som(8); return;
+    som(8); return 0;
   }
+  int tirado = dano < e->hp ? dano : e->hp;
   e->hp -= dano; e->flash = 6;
   especial_medidor += 4; if (especial_medidor > 100) especial_medidor = 100;
   numero_flutuante(e->x, e->y - 52, dano,
@@ -709,6 +1155,7 @@ static void dano_inimigo_ex(int i, int dano, int corpo_a_corpo,
   som(2);
   if (e->hp <= 0) {
     e->ativo = 0;
+    soltar_referencias_slot(i);
     int pontos = e->tipo == E_REI ? 5000 : e->tipo == E_SOMBRA ? 300 :
                  e->tipo == E_LADRAO ? 400 : e->tipo >= E_CAPACETE ? 200 : 100;
     pontuacao += pontos;
@@ -721,30 +1168,39 @@ static void dano_inimigo_ex(int i, int dano, int corpo_a_corpo,
     if (tremor < 4) tremor = 4;
     som(3);
     /* drops: fragmento de cura ou chip (da pasta, ou chip novo que
-       nao seja exclusivo da loja, desbloqueando na hora) */
+       nao seja exclusivo da loja, desbloqueando ao coletar).
+       Chao cheio (6 itens) nao perde o drop na hora: ele fica
+       adiado ate depois do passo deste quadro, e nasce se a
+       coleta liberar um slot (nascer_drops_adiados). */
     int sorte = rnd_n(10);
     if (sorte < 3) {
-      for (int k = 0; k < 6; k++) if (!itens[k].ativo) {
-        itens[k].ativo = 1; itens[k].col = rnd_n(limite_col_jogador() + 1);
-        itens[k].lin = rnd_n(3);
-        if (sorte == 0) itens[k].chip = -1;
-        else if (rnd_n(10) < 3) {
-          int lista[TOTAL_CHIPS], n = 0;
-          for (int c = 0; c < TOTAL_CHIPS; c++)
-            if (!chip_tem(c) && !CHIPS[c].so_loja) lista[n++] = c;
-          itens[k].chip = n ? lista[rnd_n(n)] : chip_aleatorio_tem();
-        } else itens[k].chip = chip_aleatorio_tem();
-        break;
+      int nasceu = 0, tem_slot = 0;
+      for (int k = 0; k < 6 && !nasceu; k++) if (!itens[k].ativo) {
+        tem_slot = 1;
+        int ic, il;
+        if (!escolher_painel_item(k, &ic, &il)) break;
+        itens[k].ativo = 1; itens[k].col = ic; itens[k].lin = il;
+        itens[k].chip = sortear_chip_drop(sorte);
+        nasceu = 1;
       }
+      if (!nasceu && !tem_slot && drops_adiados_n < 8)
+        drops_adiados[drops_adiados_n++] = sorte;
     }
   }
+  return tirado;
 }
-static void dano_inimigo(int i, int dano, int corpo_a_corpo) {
-  dano_inimigo_ex(i, dano, corpo_a_corpo, 0);
+static int dano_inimigo(int i, int dano, int corpo_a_corpo) {
+  return dano_inimigo_ex(i, dano, corpo_a_corpo, 0);
 }
+static int etapa_completa(void); /* definida junto da virada */
 static void dano_jogador(int dano) {
-  if (j_invuln > 0 || escudo_timer > 0 || estado != T_LUTA) return;
-  dano_na_fase = 1;
+  /* quem fecha primeiro no quadro vence: cota completa e
+     ninguem vivo (tiro/mina/veneno/lava/bomba viva fecharam
+     antes neste quadro) e a fase ja esta ganha, entao o dano
+     posterior nao derruba nem gasta barreira/reflexo antes
+     da virada, que so roda depois dos botoes */
+  if (j_invuln > 0 || escudo_timer > 0 || estado != T_LUTA ||
+      etapa_completa()) return;
   if (reflexo_timer > 0) { /* espelho devolve no mais perto */
     int alvo = -1, dist = 99;
     for (int i = 0; i < 8; i++) if (inimigos[i].ativo) {
@@ -753,6 +1209,9 @@ static void dano_jogador(int dano) {
     }
     if (alvo >= 0) dano_inimigo(alvo, dano, 1);
     efeito(EF_ANEL, j_x, j_y - 22, COR(190, 245, 255), 14);
+    /* reflexo derrubou o ultimo da cota: fechou primeiro,
+       o golpe nao derruba nem gasta a barreira */
+    if (etapa_completa()) return;
   }
   if (barreira_hp > 0) { /* barreira absorve antes do HP */
     int absorve = barreira_hp < dano ? barreira_hp : dano;
@@ -761,6 +1220,9 @@ static void dano_jogador(int dano) {
     if (barreira_hp == 0) avisar("A BARREIRA QUEBROU!");
     if (dano <= 0) { j_invuln = 30; som(8); return; }
   }
+  /* so marca dano na fase se o HP cair de verdade: barreira que
+     absorve tudo preserva o bonus "sem dano", igual ao escudo */
+  dano_na_fase = 1;
   j_hp -= dano; j_flash = 8; j_invuln = 45; carregando = 0; carga = 0;
   numero_flutuante(j_x, j_y - 56, dano, COR(255, 110, 110));
   if (tremor < 6) tremor = 6;
@@ -775,15 +1237,25 @@ static void dano_jogador(int dano) {
 }
 static void atirar_ex(int dono, int col, int lin, int dano, int tipo,
                       int alvo, int efeito_tiro) {
+  /* sem nenhum tiro em voo o carimbo recomeca: a ordem so
+     compara tiros vivos ao mesmo tempo, e assim o contador
+     nunca chega perto de virar */
+  int algum = 0;
+  for (int i = 0; i < 32; i++) if (tiros[i].ativo) algum = 1;
+  if (!algum) tiro_ordem = 0;
   for (int i = 0; i < 32; i++) if (!tiros[i].ativo) {
     Tiro *t = &tiros[i]; memset(t, 0, sizeof *t);
     t->ativo = 1; t->dono = dono; t->col = col; t->lin = lin;
+    t->ordem = ++tiro_ordem;
     t->dano = dano; t->tipo = tipo; t->alvo = alvo; t->efeito = efeito_tiro;
     t->x = centro_x(col) + (dono == 0 ? 16 : -16);
     t->y = centro_y(lin) - 22;
     t->vx = dono == 0 ? 5.2f : -4.2f;
     if (tipo == 3) t->vx = dono == 0 ? 8.0f : -6.0f;      /* canhao */
-    if (tipo == 4) { t->vx = 3.2f; t->vy = -3.4f; }       /* bomba */
+    if (tipo == 4) { /* bomba em arco: rumo ao lado do alvo
+                        (jogador pra direita, inimigo pra esquerda) */
+      t->vx = dono == 0 ? 3.2f : -3.2f; t->vy = -3.4f;
+    }
     if (tipo == 8) t->vx = dono == 0 ? 2.6f : -2.6f;     /* pesado */
     if (tipo == 12 || tipo == 13) t->vx = -3.6f;          /* teia/moeda */
     return;
@@ -823,7 +1295,9 @@ static void dano_cruz(int col, int lin, int dano, int lamina) {
            centro_y(lin) - 20, COR(255, 190, 110), 16);
 }
 static void dano_coluna(int col, int dano, int lamina) {
-  if (col > 5) col = 5;
+  /* coluna fora da grade nao existe: nao dobrar sobre a 5
+     (LAMINA SOMBRIA na coluna 4 acertava a 5 duas vezes) */
+  if (col < 0 || col > 5) return;
   for (int i = 0; i < 8; i++)
     if (inimigos[i].ativo && inimigos[i].col == col)
       dano_inimigo(i, dano, lamina);
@@ -838,6 +1312,16 @@ static int inimigo_extremo(int mais_forte) {
     ref = inimigos[i].hp; alvo = i;
   }
   return alvo;
+}
+/* coluna inimiga mirando 2 paineis a frente, mas nunca uma
+   coluna do jogador: recuado (ou com area roubada) o j_col + 2
+   ainda e territorio proprio, e a descricao promete coluna
+   inimiga (PAINEL LAVA queimava o proprio chao, PAREDE DE
+   FOGO nao acertava ninguem) */
+static int coluna_inimiga_alvo(void) {
+  int col = j_col + 2;
+  if (col <= limite_col_jogador()) col = limite_col_jogador() + 1;
+  return col > 5 ? 5 : col;
 }
 static void usar_chip(int chip) {
   int dano = CHIPS[chip].dano;
@@ -861,17 +1345,23 @@ static void usar_chip(int chip) {
                COR(255, 240, 130), 16);
       dano_todos(dano, 0); avisar("TROVÃO EM TODOS!"); break;
     case 6: atirar(0, j_col, j_lin, dano, 5, -1); break;
-    case 7:
-      for (int i = 0; i < 8; i++) if (inimigos[i].ativo)
-        inimigos[i].congela = 130;
+    case 7: /* gelo fraco nunca encurta congelamento maior */
+      for (int i = 0; i < 8; i++) if (inimigos[i].ativo &&
+          inimigos[i].congela < 130) inimigos[i].congela = 130;
       dano_todos(dano, 0); avisar("GELO: INIMIGOS CONGELADOS!"); break;
-    case 8: area_extra = 1; area_timer = 600;
-      avisar("ÁREA ROUBADA! +1 COLUNA"); break;
+    case 8: /* rouba 1 coluna; se a dupla ja roubou 2, so renova
+               o tempo (nunca encolhe o territorio ja roubado) */
+      if (area_extra < 1) {
+        area_extra = 1; avisar("ÁREA ROUBADA! +1 COLUNA");
+      } else avisar("ÁREA RENOVADA!");
+      area_timer = 600; break;
     case 9: escudo_timer = 260; avisar("ESCUDO ATIVO!"); break;
     case 10: atirar(0, j_col, j_lin, dano, 6, inimigo_extremo(1)); break;
     case 11: { int alvo = inimigo_na_frente(j_col, j_lin);
       if (alvo >= 0) {
-        paineis[inimigos[alvo].col][inimigos[alvo].lin] = P_RACHADO;
+        /* so racha painel normal: nao apaga lava/gelo/buraco */
+        if (paineis[inimigos[alvo].col][inimigos[alvo].lin] == P_NORMAL)
+          paineis[inimigos[alvo].col][inimigos[alvo].lin] = P_RACHADO;
         dano_inimigo(alvo, dano, 1);
       } } break;
     case 12: /* canhao duplo */
@@ -879,8 +1369,14 @@ static void usar_chip(int chip) {
       atirar(0, j_col > 0 ? j_col - 1 : 0, j_lin, dano, 3, -1);
       break;
     case 13: atirar(0, j_col, j_lin, dano, 8, -1); tremor = 4; break;
-    case 14: /* espada curta + passo protegido */
-      dano_cruz(j_col + 1, j_lin, dano, 1);
+    case 14: /* espada curta: so o painel da frente (a cruz e o
+                chip 15) + passo protegido */
+      for (int i = 0; i < 8; i++)
+        if (inimigos[i].ativo && inimigos[i].col == j_col + 1 &&
+            inimigos[i].lin == j_lin)
+          dano_inimigo(i, dano, 1);
+      efeito(EF_CORTE, centro_x(j_col + 1), centro_y(j_lin) - 22,
+             COR(190, 250, 255), 13);
       if (j_invuln < 50) j_invuln = 50;
       break;
     case 15: dano_cruz(j_col + 1, j_lin, dano, 1);
@@ -894,13 +1390,32 @@ static void usar_chip(int chip) {
                COR(180, 80, 255), 24);
       avisar("LÂMINA SOMBRIA!"); break;
     case 17: atirar_ex(0, j_col, j_lin, dano, 4, -1, 5); break;
-    case 18: { /* mina no painel do inimigo da frente */
+    case 18: { /* mina no painel do inimigo da frente; sem alvo
+                na linha, coluna inimiga de verdade (j_col + 2
+                recuado ou com area dupla ainda e painel do
+                jogador, onde a mina nao espera inimigo) */
       int alvo = inimigo_na_frente(j_col, j_lin);
-      int mc = alvo >= 0 ? inimigos[alvo].col : (j_col + 2 > 5 ? 5 : j_col + 2);
+      int mc = alvo >= 0 ? inimigos[alvo].col : coluna_inimiga_alvo();
       int ml = alvo >= 0 ? inimigos[alvo].lin : j_lin;
+      /* sem nenhuma mina plantada o carimbo recomeca: a ordem
+         so compara minas vivas ao mesmo tempo (igual aos tiros) */
+      int alguma = 0;
+      for (int k = 0; k < 6; k++) if (minas[k].ativo) alguma = 1;
+      if (!alguma) mina_ordem = 0;
       for (int k = 0; k < 6; k++) if (!minas[k].ativo) {
+        /* buraco nao recebe inimigo: mina la nunca dispararia
+           ao pisar, entao planta no painel inimigo pisavel
+           mais perto (sem nenhum, planta onde mirou mesmo e o
+           resgate tenta nos quadros seguintes) */
+        if (paineis[mc][ml] == P_BURACO) {
+          int pc, pl;
+          if (escolher_painel_mina(k, mc, ml, &pc, &pl)) {
+            mc = pc; ml = pl;
+          }
+        }
         minas[k].ativo = 1; minas[k].col = mc; minas[k].lin = ml;
-        minas[k].timer = 420; minas[k].dano = dano; break;
+        minas[k].timer = 420; minas[k].dano = dano;
+        minas[k].ordem = ++mina_ordem; break;
       }
       avisar("MINA PLANTADA!"); } break;
     case 19: curar_jogador(180); regen_timer = 600;
@@ -914,66 +1429,139 @@ static void usar_chip(int chip) {
       }
       dano_todos(dano, 0); avisar("RAIO EM CADEIA!"); break;
     case 22: for (int k = 0; k < 3; k++) {
-        int alvo = inimigo_extremo(1);
-        if (alvo < 0) break;
+        /* sorteia entre os vivos, como a descricao promete
+           (antes os 3 raios caiam sempre no mais forte) */
+        int lista[8], n = 0;
+        for (int i = 0; i < 8; i++) if (inimigos[i].ativo) lista[n++] = i;
+        if (!n) break;
+        int alvo = lista[rnd_n(n)];
         efeito(EF_RAIO, inimigos[alvo].x, inimigos[alvo].y - 24,
                COR(255, 240, 130), 16);
         dano_inimigo(alvo, dano, 0);
       }
       avisar("CHUVA DE RAIOS!"); break;
     case 23: atirar_ex(0, j_col, j_lin, dano, 5, -1, 3); break;
-    case 24: { int col = j_col + 2 > 5 ? 5 : j_col + 2;
+    case 24: { int col = coluna_inimiga_alvo();
       for (int l = 0; l < 3; l++)
         explodir(centro_x(col), centro_y(l) - 20, COR(255, 140, 60), 12);
       dano_coluna(col, dano, 0); avisar("PAREDE DE FOGO!"); } break;
     case 25: atirar_ex(0, j_col, j_lin, dano, 3, -1, 1); break;
     case 26:
-      for (int i = 0; i < 8; i++) if (inimigos[i].ativo)
-        inimigos[i].congela = 230;
+      for (int i = 0; i < 8; i++) if (inimigos[i].ativo &&
+          inimigos[i].congela < 230) inimigos[i].congela = 230;
       dano_todos(dano, 0); avisar("NEVASCA! TUDO CONGELADO"); break;
-    case 27: area_extra = 2; area_timer = 600;
-      avisar("ÁREA DUPLA! +2 COLUNAS"); break;
+    case 27:
+      avisar(area_extra >= 2 ? "ÁREA RENOVADA!"
+                             : "ÁREA DUPLA! +2 COLUNAS");
+      area_extra = 2; area_timer = 600; break;
     case 28: barreira_hp = 120; avisar("BARREIRA DE 120!"); break;
     case 29: reflexo_timer = 480; avisar("ESPELHO ATIVO!"); break;
-    case 30: for (int k = 0; k < 3; k++)
-        atirar(0, j_col, j_lin, dano, 6, inimigo_extremo(k == 0));
-      break;
+    case 30: { /* triplo: um missil em cada inimigo primeiro
+                (forte, fraco e o restante); so repete alvo
+                quando ha menos inimigos que misseis -- antes
+                dois iam no mais fraco e o do meio era
+                ignorado mesmo com 3 vivos */
+      int escolhidos[3] = {-1, -1, -1};
+      for (int k = 0; k < 3; k++) {
+        int mais_forte = k != 1, alvo = -1;
+        int ref = mais_forte ? -1 : 99999;
+        for (int i = 0; i < 8; i++) if (inimigos[i].ativo &&
+            i != escolhidos[0] && i != escolhidos[1] &&
+            (mais_forte ? inimigos[i].hp > ref
+                        : inimigos[i].hp < ref)) {
+          ref = inimigos[i].hp; alvo = i;
+        }
+        if (alvo < 0) alvo = inimigo_extremo(1);
+        escolhidos[k] = alvo;
+        atirar(0, j_col, j_lin, dano, 6, alvo);
+      } } break;
     case 31: { int alvo = inimigo_na_frente(j_col, j_lin);
       if (alvo >= 0) {
-        paineis[inimigos[alvo].col][inimigos[alvo].lin] = P_RACHADO;
+        if (paineis[inimigos[alvo].col][inimigos[alvo].lin] == P_NORMAL)
+          paineis[inimigos[alvo].col][inimigos[alvo].lin] = P_RACHADO;
         dano_inimigo_ex(alvo, dano, 1, 1);
       }
       tremor = 6; } break;
-    case 32: /* vento: linha + empurra */
-      for (int i = 0; i < 8; i++)
-        if (inimigos[i].ativo && inimigos[i].lin == j_lin) {
-          dano_inimigo(i, dano, 0);
-          if (inimigos[i].ativo && inimigos[i].col < 5) inimigos[i].col++;
-        }
+    case 32: /* vento: linha da frente + empurra (quem esta
+                atras do jogador nao leva vento nem e empurrado
+                pra cima do painel dele; buraco nao recebe).
+                Resolve do mais a frente pro mais atras: em
+                ordem de slot, o empurrao do de tras batia no
+                da frente ainda nao empurrado (ou morto so
+                depois) e a fila andava ou nao conforme o
+                reuso de slot, nao conforme o campo */
+      for (int c = 5; c > j_col; c--)
+        for (int i = 0; i < 8; i++)
+          if (inimigos[i].ativo && inimigos[i].lin == j_lin &&
+              inimigos[i].col == c) {
+            dano_inimigo(i, dano, 0);
+            if (inimigos[i].ativo)
+              mover_inimigo(&inimigos[i], inimigos[i].col + 1,
+                            inimigos[i].lin);
+          }
       avisar("VENTO CORTE!"); break;
-    case 33: /* furacao: puxa todos pra frente */
-      for (int i = 0; i < 8; i++) if (inimigos[i].ativo) {
+    case 33: { /* furacao: puxa todos pra frente, pra primeira
+                coluna inimiga que nao seja buraco na linha.
+                Resolve do mais a frente (menor coluna) pro
+                mais atras: em ordem de slot, quem estava
+                atras pegava o painel da frente se o slot
+                dele fosse menor (e o da frente parava uma
+                coluna depois), ou o da frente morria so
+                depois do puxao do de tras -- mesmo campo,
+                resultado pelo reuso de slot, igual ao vento */
+      int ordem[8], n = 0;
+      for (int i = 0; i < 8; i++) if (inimigos[i].ativo)
+        ordem[n++] = i;
+      for (int a = 1; a < n; a++) {
+        int v = ordem[a], b = a - 1;
+        while (b >= 0 &&
+               inimigos[ordem[b]].col > inimigos[v].col) {
+          ordem[b + 1] = ordem[b]; b--;
+        }
+        ordem[b + 1] = v;
+      }
+      for (int k = 0; k < n; k++) {
+        int i = ordem[k];
+        if (!inimigos[i].ativo) continue;
         dano_inimigo(i, dano, 0);
         if (inimigos[i].ativo) {
-          inimigos[i].col = limite_col_jogador() + 1;
-          if (inimigos[i].col > 5) inimigos[i].col = 5;
+          int destino = limite_col_jogador() + 1;
+          while (destino < 5 &&
+                 !painel_livre_inimigo(&inimigos[i], destino,
+                                       inimigos[i].lin))
+            destino++;
+          mover_inimigo(&inimigos[i], destino, inimigos[i].lin);
         }
       }
       explodir(j_x + 60, j_y - 24, COR(170, 240, 255), 26);
-      avisar("FURACÃO!"); break;
+      avisar("FURACÃO!"); } break;
     case 34:
       for (int i = 0; i < 8; i++) if (inimigos[i].ativo)
         inimigos[i].veneno = 360;
       dano_todos(dano, 0); avisar("NUVEM TÓXICA!"); break;
     case 35: { int alvo = inimigo_na_frente(j_col, j_lin);
-      if (alvo >= 0) { dano_inimigo(alvo, dano, 1); curar_jogador(dano / 2); }
+      /* cura metade do que drenou de verdade: capacete fechado
+         bloqueia tudo e nao cura nada; se o dreno derrubou o
+         ultimo da cota, a fase fechou no golpe e a cura nao
+         cai depois do fim (quem fecha primeiro vence) */
+      if (alvo >= 0) {
+        int drenado = dano_inimigo(alvo, dano, 1);
+        if (drenado > 0 && !etapa_completa())
+          curar_jogador(drenado / 2);
+      }
       avisar("DRENO VITAL!"); } break;
-    case 36: { int col = j_col + 2 > 5 ? 5 : j_col + 2;
-      for (int l = 0; l < 3; l++) paineis[col][l] = P_LAVA;
+    case 36: { int col = coluna_inimiga_alvo();
+      /* so painel normal vira lava (como o gelo): buraco nao
+         vira lava pisavel nem rachado/gelo somem de graca */
+      for (int l = 0; l < 3; l++)
+        if (paineis[col][l] == P_NORMAL) paineis[col][l] = P_LAVA;
       dano_coluna(col, dano, 0); avisar("PAINÉIS DE LAVA!"); } break;
-    case 37:
-      for (int c = 3; c < 6; c++) for (int l = 0; l < 3; l++)
-        if (paineis[c][l] == P_NORMAL) paineis[c][l] = P_GELO;
+    case 37: /* so os paineis inimigos de verdade: coluna ja
+                roubada pela AREA/DUPLA e do jogador e nao
+                vira gelo escorregadio debaixo dele */
+      for (int c = limite_col_jogador() + 1; c < 6; c++)
+        for (int l = 0; l < 3; l++)
+          if (paineis[c][l] == P_NORMAL) paineis[c][l] = P_GELO;
       for (int i = 0; i < 8; i++) if (inimigos[i].ativo &&
           inimigos[i].congela < 50) inimigos[i].congela = 50;
       dano_todos(dano, 0); avisar("CHÃO DE GELO!"); break;
@@ -982,21 +1570,25 @@ static void usar_chip(int chip) {
         if (paineis[c][l] == P_RACHADO || paineis[c][l] == P_BURACO)
           paineis[c][l] = P_NORMAL;
       curar_jogador(50); avisar("PAINÉIS REPARADOS!"); break;
-    case 39: aliado_tipo = 1; aliado_timer = 600;
+    case 39: /* troca o aliado, mas nunca encurta o tempo que
+                o aliado anterior (ex.: torre de 720) ja tinha */
+      aliado_tipo = 1;
+      if (aliado_timer < 600) aliado_timer = 600;
       dano_todos(dano, 1); avisar("FANTASMA ALIADO!"); break;
     case 40: dano_coluna(j_col + 1, dano, 1); tremor = 8;
       explodir(centro_x(j_col + 1), centro_y(j_lin) - 24,
                COR(200, 170, 120), 30);
       avisar("GOLEM DE DADOS!"); break;
-    case 41: aliado_tipo = 2; aliado_timer = 720;
+    case 41: aliado_tipo = 2;
+      if (aliado_timer < 720) aliado_timer = 720;
       avisar("TORRE VIGIA ATIVA!"); break;
     case 42: buster_timer = 720; avisar("BUSTER TURBO! DANO x2"); break;
     case 43: passo_timer = 720; j_lento = 0;
       if (j_invuln < 60) j_invuln = 60;
       avisar("PASSO RÁPIDO!"); break;
     case 44:
-      for (int i = 0; i < 8; i++) if (inimigos[i].ativo)
-        inimigos[i].congela = 200;
+      for (int i = 0; i < 8; i++) if (inimigos[i].ativo &&
+          inimigos[i].congela < 200) inimigos[i].congela = 200;
       custom_medidor = 720; avisar("TEMPO PARADO! BARRA CHEIA"); break;
     case 45: for (int k = 0; k < 5; k++) {
         int lista[8], n = 0;
@@ -1016,8 +1608,12 @@ static void usar_chip(int chip) {
       }
       avisar("ECO SEM CHIP ANTERIOR"); break;
     case 47: dano_todos(dano, 0);
-      ganhar_moedas(50, j_x, j_y - 70);
-      avisar("+50 MOEDAS DE DADOS!"); break;
+      /* idem dreno: fechou a cota no dano, as +50 nao caem
+         depois do fim */
+      if (!etapa_completa()) {
+        ganhar_moedas(50, j_x, j_y - 70);
+        avisar("+50 MOEDAS DE DADOS!");
+      } break;
   }
   if (chip != 46) ultimo_chip = chip;
 }
@@ -1046,7 +1642,8 @@ static void usar_especial(void) {
       break;
     case 2: /* nuscas: apaga e congela todos */
       for (int i = 0; i < 8; i++) if (inimigos[i].ativo) {
-        inimigos[i].congela = 200; dano_inimigo(i, 70, 0); }
+        if (inimigos[i].congela < 200) inimigos[i].congela = 200;
+        dano_inimigo(i, 70, 0); }
       break;
     case 3: /* piu: 3 notas guiadas */
       for (int k = 0; k < 3; k++) {
@@ -1064,7 +1661,8 @@ static void usar_especial(void) {
         if (d < dist) { dist = d; alvo = i; }
       }
       if (alvo >= 0) {
-        inimigos[alvo].col = j_col + 1; inimigos[alvo].lin = j_lin;
+        /* arremessa pra frente, mas nao pra buraco/ocupado */
+        mover_inimigo(&inimigos[alvo], j_col + 1, j_lin);
         dano_inimigo(alvo, 150, 1);
       } } break;
     case 5: { /* alex: ataca pelas costas do mais forte */
@@ -1078,7 +1676,8 @@ static void usar_especial(void) {
   }
 }
 
-static void abrir_custom(void) {
+static void abrir_custom(int b_segurado) {
+  cancelar_carga_buster_ex(b_segurado);
   for (int i = 0; i < 5; i++) {
     mao_chip[i] = chip_aleatorio_tem(); /* so chips da sua pasta */
     /* codigo do proprio chip na maioria das vezes, senao * */
@@ -1104,8 +1703,108 @@ static void confirmar_custom(void) {
   if (fila_n) avisar("CHIPS PRONTOS! APERTE A");
 }
 
+/* Etapa/fase ja ganha (cota batida e ninguem vivo): recurso
+   nenhum gasta depois disso. A virada fica depois dos botoes,
+   entao sem este guarda o A que fechava levava o Y junto, o
+   Y que fechava abria Custom/pausa em vez da loja e, no
+   quadro seguinte ao tiro/mina que fechou, A/Y gastavam a toa
+   antes da loja. Fila, barra e especial atravessam intactos. */
+static int etapa_completa(void) {
+  return !modo_infinito && !inimigos_vivos() &&
+         !(rei_pendente && etapa == 1) &&
+         (etapa == 0 ? abatidos_f >= cota_fantasmas
+                     : abatidos_v >= cota_virus);
+}
+/* Vira a etapa ou fecha a fase; devolve 1 se a fase fechou
+   (loja/fim) e o quadro de luta acaba aqui. */
+static int fechar_etapa_ou_fase(void) {
+  if (!etapa_completa()) return 0;
+  if (etapa == 0) {
+    etapa = 1; spawn_timer = 60;
+    mostrar_faixa("AGORA OS VÍRUS!");
+    avisar("AGORA OS VÍRUS! CUIDADO!");
+    som(6);
+    return 0;
+  }
+  pontuacao += 1000 * fase;
+  /* bonus de fase: moedas extras, dobrado sem tomar dano */
+  ultimo_bonus = 40 * fase + (dano_na_fase ? 0 : 60 + 40 * fase);
+  ganhar_moedas(ultimo_bonus, j_x, j_y - 80);
+  /* sem chance de coletar antes da loja/fim: item, mina,
+     fila e efeitos ativos atravessam pra proxima fase (na
+     final, chip novo entra na pasta antes do salvar) */
+  guardar_pendentes_da_fase(fase >= TOTAL_FASES);
+  if (fase >= TOTAL_FASES) {
+    vitoria = 1; fim_timer = 0; estado = T_FIM;
+    if (pontuacao > recorde) recorde = pontuacao;
+    fase_liberada = TOTAL_FASES;
+    cont_fase = 0; /* zerou: nao ha o que continuar */
+    salvar(); musica_pedida = 0;
+  } else {
+    if (fase + 1 > fase_liberada) fase_liberada = fase + 1;
+    j_hp += j_hp_max / 3; if (j_hp > j_hp_max) j_hp = j_hp_max;
+    /* Continuar daqui retoma na proxima fase, ja curado e com
+       os pontos do bonus, mesmo fechando o jogo na loja */
+    cont_pers = jogador; cont_fase = fase + 1;
+    cont_pontos = pontuacao; cont_hp = j_hp;
+    salvar();
+    /* entre fases: loja de chips com as moedas ganhas */
+    loja_volta = T_LUTA; loja_proxima_fase = fase + 1;
+    loja_confirmando = 0; estado = T_LOJA; musica_pedida = 0;
+    snprintf(loja_msg, sizeof loja_msg,
+             dano_na_fase ? "FASE %d COMPLETA! BÔNUS +%d MOEDAS"
+                          : "SEM DANO! BÔNUS +%d MOEDAS",
+             fase, ultimo_bonus);
+    loja_msg_timer = 9999;
+  }
+  return 1;
+}
+
+/* Coleta do item no painel pisado: vale pro painel do passo
+   e pro fim do escorregao no gelo (item em gelo continua
+   coletavel pisando, o escorregao nao pula por cima dele).
+   Chip conhecido com a fila cheia fica no painel. */
+static void coletar_itens_no_painel(void) {
+  for (int k = 0; k < 6; k++)
+    if (itens[k].ativo && itens[k].col == j_col &&
+        itens[k].lin == j_lin) {
+      if (itens[k].chip < 0) {
+        itens[k].ativo = 0;
+        j_hp += 30; if (j_hp > j_hp_max) j_hp = j_hp_max;
+        numero_flutuante(j_x, j_y - 56, 30, COR(130, 255, 160));
+        efeito(EF_CRUZ, j_x, j_y - 16, COR(140, 255, 170), 28);
+        avisar("FRAGMENTO +30 HP");
+      } else if (!chip_tem(itens[k].chip)) {
+        chip_dar(itens[k].chip); salvar();
+        char buf[64];
+        snprintf(buf, sizeof buf, "CHIP NOVO: %s!",
+                 CHIPS[itens[k].chip].nome);
+        avisar(buf);
+        if (fila_n < 5) fila_chips[fila_n++] = itens[k].chip;
+        itens[k].ativo = 0;
+      } else if (fila_n < 5) {
+        fila_chips[fila_n++] = itens[k].chip;
+        char buf[64];
+        snprintf(buf, sizeof buf, "CHIP %s! APERTE A",
+                 CHIPS[itens[k].chip].nome);
+        avisar(buf);
+        itens[k].ativo = 0;
+      } else avisar("FILA CHEIA! USE UM CHIP (A)");
+      som(7);
+    }
+}
+
 static void atualizar_luta(Entrada in) {
   const Personagem *p = &PERSONAGENS[jogador];
+  drops_adiados_n = 0; /* so vale a coleta deste quadro */
+  /* cota ja completa no comeco do quadro (tiro/mina/veneno
+     fecharam no quadro anterior): vira a etapa ou fecha a
+     fase direto, sem tickar nada antes -- senao aliado/
+     escudo/reflexo/buster/passo/regen/area/mina gastavam o
+     ultimo quadro (ou sumiam) antes de atravessar pra
+     proxima fase, a regen curava, a barra enchia, o item
+     coletava e o buster disparava depois da fase ganha */
+  if (etapa_completa()) { fechar_etapa_ou_fase(); return; }
   if (mover_cd > 0) mover_cd--;
   if (tiro_cd > 0) tiro_cd--;
   if (j_flash > 0) j_flash--;
@@ -1126,8 +1825,29 @@ static void atualizar_luta(Entrada in) {
     }
     if (aliado_timer == 0) aliado_tipo = 0;
   }
-  /* minas plantadas explodem ao pisar ou no fim do tempo */
-  for (int k = 0; k < 6; k++) if (minas[k].ativo) {
+  /* minas plantadas explodem ao pisar ou no fim do tempo,
+     da mais velha pra mais nova (carimbo de plantio, nao o
+     slot: mina nova em slot livre baixo nao passa na frente
+     da velha em slot alto, senao quem explode -- e quem
+     sobra -- dependia do reuso de slot). Cota fechada por
+     uma mina neste quadro: as seguintes nao tickam nem
+     gastam depois do fim, atravessam inteiras pra proxima
+     etapa/fase (quem fecha primeiro vence). Empate de
+     carimbo (mina montada direto) mantem a ordem do slot. */
+  int ordem_minas[6], n_minas = 0;
+  for (int k = 0; k < 6; k++) if (minas[k].ativo)
+    ordem_minas[n_minas++] = k;
+  for (int a = 1; a < n_minas; a++) {
+    int v = ordem_minas[a], b = a - 1;
+    while (b >= 0 && minas[ordem_minas[b]].ordem > minas[v].ordem) {
+      ordem_minas[b + 1] = ordem_minas[b]; b--;
+    }
+    ordem_minas[b + 1] = v;
+  }
+  for (int n = 0; n < n_minas; n++) {
+    if (etapa_completa()) break;
+    int k = ordem_minas[n];
+    if (!minas[k].ativo) continue;
     int pisou = 0;
     for (int i = 0; i < 8; i++)
       if (inimigos[i].ativo && inimigos[i].col == minas[k].col &&
@@ -1137,27 +1857,90 @@ static void atualizar_luta(Entrada in) {
       som(3); tremor = 4; minas[k].ativo = 0;
     }
   }
-  if (area_timer > 0 && --area_timer == 0) {
+  /* resto do quadro depois das minas: se a mina fechou a
+     cota, nada aqui gasta/ganha depois do fim -- area nao
+     expira (atravessa pendente com o timer que tinha, sem
+     empurrar o jogador nem mover/apagar item da coluna
+     roubada), barra nao enche, buraco nao se recupera e
+     resgate de item/mina espera o quadro seguinte da
+     virada, igual ao passo e ao A/Y/X/START guardados */
+  if (area_timer > 0 && !etapa_completa() && --area_timer == 0) {
     area_extra = 0;
-    if (j_col > 2) j_col = 2;
+    if (j_col > 2) {
+      /* volta pro painel livre mais perto (mesma linha primeiro,
+         coluna mais a direita): cair direto na coluna 2 podia
+         terminar em buraco ou no painel exato de um inimigo.
+         Sem painel livre nenhum (tudo buraco ou inimigo), o
+         ultimo recurso ainda evita o buraco: painel de inimigo
+         sem lava primeiro, lava com inimigo depois, e so com
+         tudo buraco cai na coluna 2 da mesma linha. Sair do
+         rachado quebra ele uma vez so em qualquer volta. */
+      int nc = -1, nl = j_lin;
+      for (int nivel = 0; nivel < 3 && nc < 0; nivel++)
+        for (int d = 0; d < 3 && nc < 0; d++)
+          for (int l = 0; l < 3 && nc < 0; l++)
+            if (abs(l - j_lin) == d)
+              for (int c = 2; c >= 0; c--)
+                if (nivel == 0 ? painel_livre_jogador(c, l)
+                    : nivel == 1 ? paineis[c][l] != P_BURACO &&
+                                   paineis[c][l] != P_LAVA
+                                 : paineis[c][l] != P_BURACO) {
+                  nc = c; nl = l; break;
+                }
+      if (paineis[j_col][j_lin] == P_RACHADO) {
+        paineis[j_col][j_lin] = P_BURACO;
+        painel_timer[j_col][j_lin] = 0;
+      }
+      if (nc >= 0) { j_col = nc; j_lin = nl; }
+      else j_col = 2; /* tudo buraco: ultimo recurso */
+    }
+    /* item em coluna roubada volta junto: senao fica pra sempre
+       onde o jogador nao pisa mais. Sem painel livre na area
+       do jogador neste quadro (buracos ocupando o resto), ele
+       espera onde esta e o resgate tenta de novo nos quadros
+       seguintes (buraco se recupera, jogador anda) em vez de
+       sumir com o fragmento/chip nao coletado */
+    for (int k = 0; k < 6; k++)
+      if (itens[k].ativo && itens[k].col > 2) {
+        int ic, il;
+        if (escolher_painel_item(k, &ic, &il)) {
+          itens[k].col = ic; itens[k].lin = il;
+        }
+      }
     avisar("A ÁREA VOLTOU AO NORMAL");
   }
-  if (custom_medidor < 720) custom_medidor++;
+  if (custom_medidor < 720 && !etapa_completa()) custom_medidor++;
   /* paineis: rachado vira buraco, buraco se recupera, lava queima */
-  for (int c = 0; c < 6; c++) for (int l = 0; l < 3; l++) {
-    if (paineis[c][l] == P_BURACO && ++painel_timer[c][l] > 480) {
-      paineis[c][l] = P_NORMAL; painel_timer[c][l] = 0;
+  if (!etapa_completa())
+    for (int c = 0; c < 6; c++) for (int l = 0; l < 3; l++) {
+      if (paineis[c][l] == P_BURACO && ++painel_timer[c][l] > 480) {
+        paineis[c][l] = P_NORMAL; painel_timer[c][l] = 0;
+      }
     }
-  }
   if (paineis[j_col][j_lin] == P_LAVA && quadro % 45 == 0) dano_jogador(8);
+  if (!etapa_completa()) {
+    resgatar_itens_presos();
+    resgatar_minas_presas();
+  }
+  if (estado != T_LUTA) return; /* lava derrubou o jogador */
 
-  /* mover painel a painel (fiel ao Battle Network) */
+  /* mover painel a painel (fiel ao Battle Network); oposto no
+     mesmo quadro se cancela, e diagonal com destino bloqueado
+     tenta um eixo de cada vez (como o explosivo ja fazia), em
+     vez de perder os dois eixos apertados */
   int dc = (in.dir && !ant.dir) - (in.esq && !ant.esq);
   int dl = (in.baixo && !ant.baixo) - (in.cima && !ant.cima);
-  if ((dc || dl) && mover_cd == 0) {
+  if (dc && dl && !painel_livre_jogador(j_col + dc, j_lin + dl)) {
+    if (painel_livre_jogador(j_col + dc, j_lin)) dl = 0;
+    else if (painel_livre_jogador(j_col, j_lin + dl)) dc = 0;
+  }
+  /* etapa ja fechada neste quadro (mina fechou a cota antes
+     do passo): nao anda nem coleta depois do fim -- o item
+     (ja nascido ou drop do ultimo) atravessa pendente ou
+     fica pro quadro seguinte da virada, igual ao A/Y/X/START */
+  if ((dc || dl) && mover_cd == 0 && !etapa_completa()) {
     int nc = j_col + dc, nl = j_lin + dl;
-    if (nc >= 0 && nc <= limite_col_jogador() && nl >= 0 && nl < 3 &&
-        paineis[nc][nl] != P_BURACO) {
+    if (painel_livre_jogador(nc, nl)) {
       if (paineis[j_col][j_lin] == P_RACHADO) {
         paineis[j_col][j_lin] = P_BURACO; painel_timer[j_col][j_lin] = 0;
       }
@@ -1165,46 +1948,32 @@ static void atualizar_luta(Entrada in) {
       mover_cd = passo_timer > 0 ? 3 :
                  j_lento > 0 ? p->velocidade * 2 : p->velocidade;
       j_movendo = 12;
-      if (paineis[j_col][j_lin] == P_GELO) { /* gelo escorrega */
-        int gc = j_col + dc;
-        if (gc >= 0 && gc <= limite_col_jogador() && paineis[gc][j_lin] != P_BURACO)
-          j_col = gc;
-      }
       som(0);
-      for (int k = 0; k < 6; k++)
-        if (itens[k].ativo && itens[k].col == j_col && itens[k].lin == j_lin) {
-          if (itens[k].chip < 0) {
-            itens[k].ativo = 0;
-            j_hp += 30; if (j_hp > j_hp_max) j_hp = j_hp_max;
-            numero_flutuante(j_x, j_y - 56, 30, COR(130, 255, 160));
-            efeito(EF_CRUZ, j_x, j_y - 16, COR(140, 255, 170), 28);
-            avisar("FRAGMENTO +30 HP");
-          } else if (!chip_tem(itens[k].chip)) {
-            chip_dar(itens[k].chip); salvar();
-            char buf[64];
-            snprintf(buf, sizeof buf, "CHIP NOVO: %s!", CHIPS[itens[k].chip].nome);
-            avisar(buf);
-            if (fila_n < 5) fila_chips[fila_n++] = itens[k].chip;
-            itens[k].ativo = 0;
-          } else if (fila_n < 5) {
-            fila_chips[fila_n++] = itens[k].chip;
-            char buf[64];
-            snprintf(buf, sizeof buf, "CHIP %s! APERTE A", CHIPS[itens[k].chip].nome);
-            avisar(buf);
-            itens[k].ativo = 0;
-          } else avisar("FILA CHEIA! USE UM CHIP (A)");
-          som(7);
+      coletar_itens_no_painel(); /* painel pisado, gelo incluso */
+      if (paineis[j_col][j_lin] == P_GELO) { /* gelo escorrega
+          na direcao do passo inteiro: so horizontal nao
+          escorregava andando pra cima/baixo (nem a parte
+          vertical da diagonal) */
+        int gc = j_col + dc, gl = j_lin + dl;
+        if (painel_livre_jogador(gc, gl)) {
+          j_col = gc; j_lin = gl;
+          coletar_itens_no_painel(); /* fim do escorregao */
         }
+      }
     }
   }
+  nascer_drops_adiados(); /* coleta liberou slot: drop nasce */
   j_x += (centro_x(j_col) - j_x) * 0.45f;
   j_y += (centro_y(j_lin) - j_y) * 0.45f;
 
   /* buster: toque atira, segurar carrega o tiro forte */
-  if (in.b) {
+  if (b_espera_soltar) {
+    if (!in.b) b_espera_soltar = 0;
+    carregando = 0; carga = 0;
+  } else if (in.b && !etapa_completa()) {
     carregando = 1;
     if (carga < p->carga_tempo) carga++;
-  } else if (carregando) {
+  } else if (carregando && !etapa_completa()) {
     carregando = 0;
     if (tiro_cd == 0) {
       int mult = buster_timer > 0 ? 2 : 1;
@@ -1219,15 +1988,9 @@ static void atualizar_luta(Entrada in) {
     }
     carga = 0;
   }
-  if (in.a && !ant.a) {
-    if (fila_n > 0) {
-      j_ataque = 12;
-      usar_chip(fila_chips[0]);
-      for (int i = 1; i < fila_n; i++) fila_chips[i - 1] = fila_chips[i];
-      fila_n--;
-    } else avisar("SEM CHIP! ESPERE A BARRA (X)");
-  }
-  if ((in.l && !ant.l) || (in.r && !ant.r)) {
+  /* L/R antes do A: L/R+A no mesmo quadro gira a fila e usa o
+     chip que veio pra frente, nao o que ele quis pular */
+  if (((in.l && !ant.l) || (in.r && !ant.r)) && !etapa_completa()) {
     if (fila_n > 1) { /* gira a fila de chips */
       int primeiro = fila_chips[0];
       for (int i = 1; i < fila_n; i++) fila_chips[i - 1] = fila_chips[i];
@@ -1235,60 +1998,75 @@ static void atualizar_luta(Entrada in) {
       som(0);
     }
   }
-  if (in.y && !ant.y) usar_especial();
-  if (in.x && !ant.x) {
-    if (custom_medidor >= 720) abrir_custom();
+  /* A/Y/X/START so valem com a etapa ainda aberta: apertados
+     junto do golpe que fecha (ou no quadro seguinte ao tiro/
+     mina que fechou), nao gastam recurso nem abrem tela
+     depois da fase ganha; a virada logo abaixo resolve */
+  if (in.a && !ant.a && !etapa_completa()) {
+    if (fila_n > 0) {
+      j_ataque = 12;
+      usar_chip(fila_chips[0]);
+      for (int i = 1; i < fila_n; i++) fila_chips[i - 1] = fila_chips[i];
+      fila_n--;
+    } else avisar("SEM CHIP! ESPERE A BARRA (X)");
+  }
+  if (in.y && !ant.y && !etapa_completa()) usar_especial();
+  if (in.x && !ant.x && !etapa_completa()) {
+    if (custom_medidor >= 720) abrir_custom(in.b);
     else avisar("BARRA AINDA CARREGANDO...");
   }
-  if (in.start && !ant.start) { estado = T_PAUSA; return; }
+  if (estado != T_LUTA) return; /* X abriu o Custom neste quadro */
+  if (in.start && !ant.start && !etapa_completa()) {
+    cancelar_carga_buster_ex(in.b); estado = T_PAUSA; return;
+  }
 
   /* nascimento em ondas */
   int restantes = etapa == 0 ? cota_fantasmas - abatidos_f
                              : cota_virus - abatidos_v;
-  if (restantes > inimigos_vivos() && inimigos_vivos() < 4) {
+  /* Rei pendente nasce mesmo sem vaga na cota (restantes
+     pode ja ser 0 ou negativo com virus vivos): so espera
+     slot/painel, nunca some da fase final */
+  int falta_rei = rei_pendente && etapa == 1 &&
+                  abatidos_v >= cota_virus - 1;
+  if ((restantes > inimigos_vivos() || falta_rei) &&
+      inimigos_vivos() < 4) {
     if (--spawn_timer <= 0) { nascer_inimigo(); spawn_timer = 75; }
   }
-  if (etapa == 0 && abatidos_f >= cota_fantasmas && !inimigos_vivos()) {
-    etapa = 1; spawn_timer = 60;
-    mostrar_faixa("AGORA OS VÍRUS!");
-    avisar("AGORA OS VÍRUS! CUIDADO!");
-    som(6);
-  } else if (etapa == 1 && abatidos_v >= cota_virus && !inimigos_vivos() &&
-             !modo_infinito) {
-    pontuacao += 1000 * fase;
-    /* bonus de fase: moedas extras, dobrado sem tomar dano */
-    ultimo_bonus = 40 * fase + (dano_na_fase ? 0 : 60 + 40 * fase);
-    ganhar_moedas(ultimo_bonus, j_x, j_y - 80);
-    if (fase >= TOTAL_FASES) {
-      vitoria = 1; fim_timer = 0; estado = T_FIM;
-      if (pontuacao > recorde) recorde = pontuacao;
-      fase_liberada = TOTAL_FASES; salvar(); musica_pedida = 0;
-    } else {
-      if (fase + 1 > fase_liberada) fase_liberada = fase + 1;
-      salvar();
-      j_hp += j_hp_max / 3; if (j_hp > j_hp_max) j_hp = j_hp_max;
-      /* entre fases: loja de chips com as moedas ganhas */
-      loja_volta = T_LUTA; loja_proxima_fase = fase + 1;
-      loja_confirmando = 0; estado = T_LOJA; musica_pedida = 0;
-      snprintf(loja_msg, sizeof loja_msg,
-               dano_na_fase ? "FASE %d COMPLETA! BÔNUS +%d MOEDAS"
-                            : "SEM DANO! BÔNUS +%d MOEDAS",
-               fase, ultimo_bonus);
-      loja_msg_timer = 9999;
-    }
-    return;
-  }
+  if (fechar_etapa_ou_fase()) return;
 
-  /* inimigos */
+  /* inimigos: jogador caiu no meio do quadro (contato,
+     espada, bomba viva), ninguem mais age depois do fim --
+     sem isto o seguinte atirava/curava e o veneno dele
+     matava ganhando moedas depois do salvar() da queda */
   for (int i = 0; i < 8; i++) {
+    if (estado != T_LUTA) return;
     Inimigo *e = &inimigos[i];
     if (!e->ativo) continue;
+    /* recem-nascido nao entra no loop no quadro do
+       nascimento: onda nascia antes do loop e ja levava
+       timer/lava, filho de invocador/rei so levava se o
+       slot livre viesse depois do pai -- mesmo nascimento,
+       hp/timer diferentes pela ordem do slot. Ele ja esta
+       no campo pra cota/fim, mina explode nele no quadro
+       seguinte e tiro em voo acerta nele neste quadro;
+       timer/lava/acao valem do quadro seguinte, igual pra
+       todos. A marca limpa no fim do loop, entao quem
+       nasceu atras do pai nao pula um quadro a mais. */
+    if (e->recem_nascido) continue;
     if (e->flash > 0) e->flash--;
     e->x += (centro_x(e->col) - e->x) * 0.18f;
     e->y += (centro_y(e->lin) - e->y) * 0.18f;
     if (paineis[e->col][e->lin] == P_LAVA && quadro % 60 == 0 &&
-        e->tipo != E_FANTASMA && e->tipo != E_SOMBRA)
+        e->tipo != E_FANTASMA && e->tipo != E_SOMBRA) {
       dano_inimigo(i, 6, 0);
+      /* morreu de lava neste quadro nao age neste quadro
+         (igual ao veneno abaixo): sem isto o curandeiro
+         curava, o invocador/rei chamava/atirava, a espada
+         golpeava e a bomba viva explodia contando a cota
+         2x, tudo depois de morto (e depois do fim, se era
+         o ultimo da cota) */
+      if (!e->ativo) continue;
+    }
     if (e->veneno > 0 && --e->veneno % 45 == 0 && e->veneno > 0) {
       dano_inimigo_ex(i, 8, 1, 1); /* veneno corroi aos poucos */
       if (!e->ativo) continue;
@@ -1302,7 +2080,8 @@ static void atualizar_luta(Entrada in) {
         if (nc > 5) nc = 5;
         if (nl < 0) nl = 0;
         if (nl > 2) nl = 2;
-        e->col = nc; e->lin = nl; e->timer = 55 + rnd_n(50);
+        mover_inimigo(e, nc, nl); /* buraco/painel do jogador seguram */
+        e->timer = 55 + rnd_n(50);
         if (e->col <= limite_col_jogador() && e->lin == j_lin &&
             abs(e->col - j_col) <= 1) dano_jogador(18);
         } break;
@@ -1315,30 +2094,50 @@ static void atualizar_luta(Entrada in) {
         break;
       case E_CANHAO:
         if (e->lin == j_lin) atirar(1, e->col, e->lin, 20, 0, -1);
-        else e->lin += j_lin > e->lin ? 1 : -1;
+        else mover_inimigo(e, e->col, e->lin + (j_lin > e->lin ? 1 : -1));
         e->timer = 95;
         break;
       case E_ESPADA:
         if (e->estado == 0) {
-          e->estado = 1; e->timer = 34;
-          e->col = j_col + 1 > 5 ? 5 : j_col + 1; e->lin = j_lin;
+          /* frente em buraco/ocupada: nao teleporta pra dentro
+             nem entra em estado de golpe longe do alvo (antes
+             levantava a espada onde estava, golpeava o ar e
+             so tentava de novo depois do reposicionamento);
+             espera o tempo do telegrafo e tenta de novo */
+          if (mover_inimigo(e, j_col + 1 > 5 ? 5 : j_col + 1,
+                            j_lin))
+            e->estado = 1;
+          e->timer = 34;
         } else {
           e->estado = 0; e->timer = 120;
           if (e->lin == j_lin && e->col == j_col + 1) dano_jogador(30);
           explodir(centro_x(j_col + 1), centro_y(j_lin) - 20,
                    COR(255, 160, 120), 10);
-          e->col = 4 + rnd_n(2);
+          reposicionar_inimigo(e, 4, 5);
         }
         break;
       case E_BOMBA:
         atirar(1, e->col, e->lin, 26, 4, -1);
-        e->lin = rnd_n(3); e->timer = 130;
+        reposicionar_inimigo(e, e->col, e->col); e->timer = 130;
         break;
       case E_CURANDEIRO: {
-        int alvo = -1;
-        for (int k = 0; k < 8; k++)
-          if (k != i && inimigos[k].ativo &&
-              inimigos[k].hp < inimigos[k].hp_max) alvo = k;
+        /* cura quem mais precisa (mais HP faltando; empate,
+           o de menos HP): antes o alvo era o ultimo ferido
+           na ordem dos slots, entao a cura de 40 ia pra quem
+           faltava 1 HP e era quase toda desperdicada no teto
+           enquanto o aliado quase morto ficava sem nada --
+           quem recebia dependia do reuso de slot, nao da
+           necessidade. Ele nao se cura. */
+        int alvo = -1, falta_alvo = 0;
+        for (int k = 0; k < 8; k++) {
+          if (k == i || !inimigos[k].ativo) continue;
+          int falta = inimigos[k].hp_max - inimigos[k].hp;
+          if (falta > falta_alvo ||
+              (falta == falta_alvo && alvo >= 0 &&
+               inimigos[k].hp < inimigos[alvo].hp)) {
+            alvo = k; falta_alvo = falta;
+          }
+        }
         if (alvo >= 0) {
           inimigos[alvo].hp += 40;
           if (inimigos[alvo].hp > inimigos[alvo].hp_max)
@@ -1349,17 +2148,30 @@ static void atualizar_luta(Entrada in) {
         e->timer = 140;
         } break;
       case E_ARANHA: { /* aranha de dados: anda na diagonal e joga teia */
-        if (e->lin != j_lin) e->lin += j_lin > e->lin ? 1 : -1;
-        else if (e->col > 3) e->col--;
+        /* diagonal de verdade: aproxima e alinha na mesma
+           acao (antes so andava num eixo por vez, e a
+           diagonal prometida nunca acontecia); bloqueada,
+           tenta um eixo de cada vez, igual a bomba viva */
+        int nl = e->lin + (e->lin != j_lin
+                             ? (j_lin > e->lin ? 1 : -1) : 0);
+        int nc = e->col > 3 ? e->col - 1 : e->col;
+        if (!mover_inimigo(e, nc, nl) &&
+            !mover_inimigo(e, e->col, nl))
+          mover_inimigo(e, nc, e->lin);
         if (e->lin == j_lin) atirar(1, e->col, e->lin, 10, 12, -1);
         e->timer = 80;
         } break;
       case E_EXPLOSIVO: { /* bomba viva: avanca e explode perto */
-        if (e->lin != j_lin) e->lin += j_lin > e->lin ? 1 : -1;
-        if (e->col > j_col + 1) e->col--;
+        int nl = e->lin + (e->lin != j_lin ? (j_lin > e->lin ? 1 : -1) : 0);
+        int nc = e->col - (e->col > j_col + 1 ? 1 : 0);
+        /* diagonal bloqueada tenta um eixo de cada vez */
+        if (!mover_inimigo(e, nc, nl) &&
+            !mover_inimigo(e, e->col, nl))
+          mover_inimigo(e, nc, e->lin);
         e->estado++;
         if ((e->col <= j_col + 1 && e->lin == j_lin) || e->estado >= 5) {
           e->ativo = 0; abatidos_v++; /* explodiu: sem recompensa */
+          soltar_referencias_slot(i);
           explodir(e->x, e->y - 18, COR(255, 150, 60), 30);
           efeito(EF_FLASH, e->x, e->y - 18, COR(255, 190, 90), 16);
           tremor = 7; som(3);
@@ -1370,17 +2182,19 @@ static void atualizar_luta(Entrada in) {
         e->timer = 62;
         } break;
       case E_LADRAO: { /* ladrao: fica longe, joga moeda que rouba */
-        e->col = 5;
-        e->lin = rnd_n(3);
+        reposicionar_inimigo(e, 5, 5);
         atirar(1, e->col, j_lin, 15, 13, -1);
         e->timer = 105;
         } break;
       case E_INVOCADOR: { /* invocador: teleporta e chama fantasmas */
-        e->col = 4 + rnd_n(2); e->lin = rnd_n(3);
+        reposicionar_inimigo(e, 4, 5);
         explodir(e->x, e->y - 20, COR(190, 120, 255), 14);
-        if (inimigos_vivos() < 4 && rnd_n(3) != 0) {
+        int vivos_antes = inimigos_vivos();
+        if (vivos_antes < 4 && rnd_n(3) != 0) {
           nascer_tipo(E_FANTASMA);
-          avisar("O INVOCADOR CHAMOU UM FANTASMA!");
+          if (inimigos_vivos() > vivos_antes)
+            avisar("O INVOCADOR CHAMOU UM FANTASMA!");
+          else atirar(1, e->col, j_lin, 24, 3, -1);
         } else atirar(1, e->col, j_lin, 24, 3, -1);
         e->timer = 150;
         } break;
@@ -1391,16 +2205,52 @@ static void atualizar_luta(Entrada in) {
           for (int l = 0; l < 3; l++) atirar(1, e->col, l, 22, 0, -1);
         } else if (inimigos_vivos() < 4) {
           etapa = 1; nascer_inimigo();
+        } else {
+          /* campo cheio: o chamado nao cabe e a acao era
+             turno perdido (1 em 3 com companhia cheia);
+             atira o tiro mirado, igual a reserva do
+             invocador sem vaga */
+          atirar(1, e->col, j_lin, 30, 3, -1);
         }
-        e->lin = rnd_n(3); e->timer = 85;
+        reposicionar_inimigo(e, e->col, e->col); e->timer = 85;
         } break;
     }
   }
+  for (int i = 0; i < 8; i++) inimigos[i].recem_nascido = 0;
 
-  /* tiros */
-  for (int i = 0; i < 32; i++) {
-    Tiro *t = &tiros[i];
+  /* tiros: idem -- tiro/chip/bomba em voo nao acerta, mata
+     nem ganha moedas/pontos/cota depois que o jogador caiu
+     neste quadro (nem no loop dos inimigos, nem num tiro
+     anterior deste loop). A resolucao e por idade de disparo
+     (carimbo `ordem`), nao pelo slot: tiro novo que ocupou
+     slot livre baixo nao passa na frente de tiro velho em
+     slot alto, senao quem acerta primeiro -- invulnera-
+     bilidade, cota completa, teia/roubo depois do fim --
+     dependia do reuso de slot, nao de quem atirou antes.
+     Empate de carimbo (tiro montado direto, sem atirar)
+     mantem a ordem do slot. */
+  int ordem_tiros[32], n_tiros = 0;
+  for (int i = 0; i < 32; i++) if (tiros[i].ativo)
+    ordem_tiros[n_tiros++] = i;
+  for (int a = 1; a < n_tiros; a++) {
+    int v = ordem_tiros[a], b = a - 1;
+    while (b >= 0 && tiros[ordem_tiros[b]].ordem > tiros[v].ordem) {
+      ordem_tiros[b + 1] = ordem_tiros[b]; b--;
+    }
+    ordem_tiros[b + 1] = v;
+  }
+  for (int n = 0; n < n_tiros; n++) {
+    if (estado != T_LUTA) return;
+    Tiro *t = &tiros[ordem_tiros[n]];
     if (!t->ativo) continue;
+    /* guiado cujo alvo morreu perde o alvo de vez: o slot e
+       reusado pelo proximo nascimento (ex.: virus da virada
+       de etapa no slot do fantasma) e o tiro nao pode trocar
+       de alvo nem voltar de fora da tela ganhando
+       moedas/pontos/cota num inimigo que ele nao mirou;
+       segue reto e so acerta quem estiver no caminho */
+    if (t->tipo == 6 && t->alvo >= 0 && !inimigos[t->alvo].ativo)
+      t->alvo = -1;
     if (t->tipo == 6 && t->alvo >= 0 && inimigos[t->alvo].ativo) {
       float dx = inimigos[t->alvo].x - t->x;
       float dy = (inimigos[t->alvo].y - 20) - t->y;
@@ -1410,7 +2260,10 @@ static void atualizar_luta(Entrada in) {
     if (t->tipo == 4) t->vy += 0.22f; /* bomba em arco */
     t->x += t->vx; t->y += t->vy;
     int col = (int)((t->x - 50) / 50);
-    if (t->x < 30 || t->x > 385 || t->y > 235) {
+    /* y < -20: guiado sem alvo subindo saia pelo topo e
+       ficava em voo invisivel ate sair pelo lado (ou voltar);
+       nenhum tiro legitimo chega la (arena comeca em y=104) */
+    if (t->x < 30 || t->x > 385 || t->y > 235 || t->y < -20) {
       if (t->tipo == 4 && t->y > 200) { /* explosao em cruz */
         int bc = col < 0 ? 0 : col > 5 ? 5 : col;
         if (abs(bc - j_col) + abs(t->lin - j_lin) <= 1 && t->dono == 1)
@@ -1429,24 +2282,51 @@ static void atualizar_luta(Entrada in) {
     if (t->dono == 0) {
       for (int k = 0; k < 8; k++) {
         Inimigo *e = &inimigos[k];
-        if (!e->ativo) continue;
+        if (!e->ativo || (t->acertou & (1u << k))) continue;
         if (fabsf(t->x - e->x) < 20 && fabsf(t->y - (e->y - 20)) < 26) {
+          t->acertou |= 1u << k;
+          if (t->tipo == 4) { /* bomba explode em cruz tambem no
+              acerto direto, nao so caindo no chao: acertar o
+              inimigo de frente nao pode apagar a explosao que
+              a descricao promete (grande: raio 2) */
+            int bc = e->col, bl = e->lin;
+            int raio = t->efeito == 5 ? 2 : 1;
+            for (int m = 0; m < 8; m++)
+              if (inimigos[m].ativo &&
+                  abs(inimigos[m].col - bc) +
+                      abs(inimigos[m].lin - bl) <= raio)
+                dano_inimigo(m, t->dano, 0);
+            explodir(t->x, centro_y(bl) - 8, COR(255, 170, 70), 18);
+            som(3); t->ativo = 0; break;
+          }
           int lamina = t->tipo == 2 && jogador != 3 && jogador != 4;
           dano_inimigo(k, t->dano, lamina);
-          if (e->ativo && t->efeito == 1) e->congela = 150;
-          if (e->ativo && t->efeito == 2 && e->col < 5) e->col++;
-          if (t->efeito == 3) paineis[e->col][e->lin] = P_LAVA;
+          if (e->ativo && t->efeito == 1 && e->congela < 150)
+            e->congela = 150;
+          if (e->ativo && t->efeito == 2)
+            mover_inimigo(e, e->col + 1, e->lin);
+          if (t->efeito == 3 && paineis[e->col][e->lin] == P_NORMAL)
+            paineis[e->col][e->lin] = P_LAVA;
           if (e->ativo && t->efeito == 4) e->veneno = 360;
           if (t->tipo != 2 && t->tipo != 5) t->ativo = 0; /* carga/fogo perfuram */
           break;
         }
       }
     } else if (fabsf(t->x - j_x) < 17 && fabsf(t->y - (j_y - 20)) < 26) {
-      if (t->tipo == 12 && j_invuln == 0 && escudo_timer == 0) {
+      /* cota ja completa neste quadro: teia/roubo tambem nao
+         pegam depois da fase ganha (dano_jogador ja guarda).
+         Barreira que absorve o golpe inteiro tambem segura o
+         efeito colateral, igual escudo/invulnerabilidade:
+         antes a moeda roubava 25 e a teia lentificava mesmo
+         com o dano todo na barreira e o HP intacto. Barreira
+         parcial deixa o golpe chegar no HP e o efeito pega. */
+      if (t->tipo == 12 && j_invuln == 0 && escudo_timer == 0 &&
+          barreira_hp < t->dano && !etapa_completa()) {
         j_lento = 300; avisar("TEIA! VOCÊ FICOU LENTO");
       }
       if (t->tipo == 13 && j_invuln == 0 && escudo_timer == 0 &&
-          moedas > 0) {
+          barreira_hp < t->dano && moedas > 0 &&
+          !etapa_completa()) {
         int roubo = moedas < 25 ? moedas : 25;
         moedas -= roubo;
         char buf[48];
@@ -3013,11 +3893,17 @@ static void desenhar_titulo(void) {
   g.x = 358; desenhar_inimigo(&g);
   desenhar_personagem(0, 42, 196, 1, 0, 0);
   desenhar_personagem(5, 358, 196, 1, 0, 0);
-  painel_texto(88, 122, 224, 92);
-  static const char *opcoes[4] = {"NOVO JOGO - 8 FASES", "MODO INFINITO",
-                                  "COMO JOGAR", "LOJA DE CHIPS"};
-  for (int i = 0; i < 4; i++) {
-    int y = 132 + i * 20;
+  int tem_continuar = cont_fase > 0;
+  int n_opcoes = tem_continuar ? 5 : 4;
+  painel_texto(88, 118, 224, tem_continuar ? 104 : 92);
+  char op_continuar[40];
+  snprintf(op_continuar, sizeof op_continuar, "CONTINUAR - FASE %d",
+           cont_fase);
+  const char *opcoes[5] = {op_continuar, "NOVO JOGO - 8 FASES",
+                           "MODO INFINITO", "COMO JOGAR", "LOJA DE CHIPS"};
+  for (int i = 0; i < n_opcoes; i++) {
+    const char *rotulo = opcoes[tem_continuar ? i : i + 1];
+    int y = (tem_continuar ? 126 : 132) + i * (tem_continuar ? 19 : 20);
     if (i == menu_sel) {
       ret_grad(98, y - 5, 204, 19, COR(46, 90, 180), COR(24, 48, 120));
       cantos(98, y - 5, 204, 19, 8, COR(255, 232, 120));
@@ -3025,7 +3911,7 @@ static void desenhar_titulo(void) {
                 108 + (quadro / 8) % 3, y + 8, COR(255, 232, 120));
     }
     texto_c(y, 1, i == menu_sel ? COR(255, 255, 255) : COR(165, 198, 235),
-            opcoes[i]);
+            rotulo);
   }
   char buf[72];
   snprintf(buf, sizeof buf, "RECORDE %d  MOEDAS %d  BY DARKNESSMETAL7",
@@ -3321,7 +4207,10 @@ static void sair_da_loja(void) {
 static void atualizar_loja(Entrada in) {
   if (loja_msg_timer > 0 && loja_msg_timer < 9000) loja_msg_timer--;
   if (loja_confirmando) {
-    if (in.a && !ant.a) {
+    /* aperto simultaneo: cancelar vence comprar (A+B nao compra) */
+    if ((in.b && !ant.b) || (in.select && !ant.select)) {
+      loja_confirmando = 0; som(0);
+    } else if (in.a && !ant.a) {
       int i = loja_sel;
       moedas -= CHIPS[i].preco;
       chip_dar(i); salvar(); som(7);
@@ -3329,20 +4218,26 @@ static void atualizar_loja(Entrada in) {
                CHIPS[i].nome);
       loja_msg_timer = 300;
       loja_confirmando = 0;
-    } else if ((in.b && !ant.b) || (in.select && !ant.select)) {
-      loja_confirmando = 0; som(0);
     }
     return;
   }
+  /* uma acao por quadro: navegar nao confirma o chip novo
+     junto, e sair (B/START/SELECT) vence o A simultaneo */
   if (in.baixo && !ant.baixo) {
-    loja_sel = (loja_sel + 1) % TOTAL_CHIPS; som(0);
+    loja_sel = (loja_sel + 1) % TOTAL_CHIPS; som(0); return;
   }
   if (in.cima && !ant.cima) {
-    loja_sel = (loja_sel + TOTAL_CHIPS - 1) % TOTAL_CHIPS; som(0);
+    loja_sel = (loja_sel + TOTAL_CHIPS - 1) % TOTAL_CHIPS; som(0); return;
   }
-  if (in.r && !ant.r) { loja_sel = (loja_sel + 6) % TOTAL_CHIPS; som(0); }
+  if (in.r && !ant.r) {
+    loja_sel = (loja_sel + 6) % TOTAL_CHIPS; som(0); return;
+  }
   if (in.l && !ant.l) {
-    loja_sel = (loja_sel + TOTAL_CHIPS - 6) % TOTAL_CHIPS; som(0);
+    loja_sel = (loja_sel + TOTAL_CHIPS - 6) % TOTAL_CHIPS; som(0); return;
+  }
+  if ((in.b && !ant.b) || (in.start && !ant.start) ||
+      (in.select && !ant.select)) {
+    som(7); sair_da_loja(); return;
   }
   if (in.a && !ant.a) {
     int i = loja_sel;
@@ -3357,10 +4252,6 @@ static void atualizar_loja(Entrada in) {
       loja_confirmando = 1; som(7);
     }
   }
-  if ((in.b && !ant.b) || (in.start && !ant.start) ||
-      (in.select && !ant.select)) {
-    som(7); sair_da_loja();
-  }
 }
 
 /* ---------- fluxo principal ---------- */
@@ -3369,6 +4260,7 @@ int motor_iniciar(const char *dir) {
   else dir_save[0] = 0;
   carregar();
   estado = T_TITULO; menu_sel = 0; pers_sel = 0; jogador = 0;
+  continuar_pendente = 0; modo_infinito = 0;
   j_hp = j_hp_max = PERSONAGENS[0].hp;
   memset(&ant, 0, sizeof ant);
   musica_pedida = 0;
@@ -3378,31 +4270,56 @@ void motor_frame(Entrada in) {
   quadro++;
   if (aviso_timer > 0) aviso_timer--;
   switch (estado) {
-    case T_TITULO:
-      if (in.baixo && !ant.baixo) { menu_sel = (menu_sel + 1) % 4; som(0); }
-      if (in.cima && !ant.cima) { menu_sel = (menu_sel + 3) % 4; som(0); }
-      if ((in.a && !ant.a) || (in.start && !ant.start)) {
+    case T_TITULO: {
+      /* Continuar so aparece com checkpoint salvo; sem ele o
+         menu e o de sempre, nas mesmas posicoes */
+      int n_opcoes = cont_fase > 0 ? 5 : 4;
+      if (menu_sel >= n_opcoes) menu_sel = 0;
+      /* uma acao por quadro: navegar nao ativa o item novo junto */
+      if (in.baixo && !ant.baixo) {
+        menu_sel = (menu_sel + 1) % n_opcoes; som(0);
+      } else if (in.cima && !ant.cima) {
+        menu_sel = (menu_sel + n_opcoes - 1) % n_opcoes; som(0);
+      } else if ((in.a && !ant.a) || (in.start && !ant.start)) {
         som(7);
-        if (menu_sel == 2) estado = T_AJUDA;
-        else if (menu_sel == 3) {
+        int acao = cont_fase > 0 ? menu_sel : menu_sel + 1;
+        if (acao == 0) iniciar_continuar();
+        else if (acao == 3) estado = T_AJUDA;
+        else if (acao == 4) {
           loja_volta = T_TITULO; loja_confirmando = 0;
           loja_msg[0] = 0; loja_msg_timer = 0; estado = T_LOJA;
-        } else { modo_infinito = menu_sel == 1; estado = T_SELECAO; }
+        } else {
+          modo_infinito = acao == 2;
+          continuar_pendente = 0;
+          estado = T_SELECAO;
+        }
       }
-      desenhar_titulo();
+      if (estado == T_TITULO) desenhar_titulo();
+      else if (estado == T_SELECAO) desenhar_selecao();
+      else if (estado == T_LUTA) desenhar_luta();
+      else if (estado == T_LOJA) desenhar_loja();
+      else desenhar_ajuda();
       break;
+    }
     case T_AJUDA:
       if ((in.a && !ant.a) || (in.b && !ant.b) || (in.select && !ant.select))
         estado = T_TITULO;
       desenhar_ajuda();
       break;
     case T_SELECAO:
+      /* uma acao por quadro; SELECT (voltar) vence o A simultaneo */
       if (in.dir && !ant.dir) pers_sel = (pers_sel + 1) % 6;
-      if (in.esq && !ant.esq) pers_sel = (pers_sel + 5) % 6;
-      if (in.baixo && !ant.baixo) pers_sel = (pers_sel + 3) % 6;
-      if (in.cima && !ant.cima) pers_sel = (pers_sel + 3) % 6;
-      if (in.select && !ant.select) estado = T_TITULO;
-      if ((in.a && !ant.a) || (in.start && !ant.start)) { som(7); iniciar_jogo(); }
+      else if (in.esq && !ant.esq) pers_sel = (pers_sel + 5) % 6;
+      else if (in.baixo && !ant.baixo) pers_sel = (pers_sel + 3) % 6;
+      else if (in.cima && !ant.cima) pers_sel = (pers_sel + 3) % 6;
+      else if (in.select && !ant.select) {
+        continuar_pendente = 0; estado = T_TITULO;
+      } else if ((in.a && !ant.a) || (in.start && !ant.start)) {
+        som(7);
+        if (continuar_pendente)
+          iniciar_partida(cont_fase, cont_pontos, cont_hp);
+        else iniciar_jogo();
+      }
       if (estado == T_SELECAO) desenhar_selecao();
       else desenhar_luta();
       break;
@@ -3411,14 +4328,21 @@ void motor_frame(Entrada in) {
       desenhar_luta();
       break;
     case T_CUSTOM:
+      /* uma acao por quadro: navegar nao marca o chip novo junto,
+         marcar nao confirma junto */
       if (in.dir && !ant.dir) mao_cursor = (mao_cursor + 1) % 5;
-      if (in.esq && !ant.esq) mao_cursor = (mao_cursor + 4) % 5;
-      if (in.a && !ant.a) {
+      else if (in.esq && !ant.esq) mao_cursor = (mao_cursor + 4) % 5;
+      else if (in.a && !ant.a) {
         if (mao_sel[mao_cursor]) mao_sel[mao_cursor] = 0;
         else if (selecao_valida(mao_cursor)) { mao_sel[mao_cursor] = 1; som(7); }
         else { avisar("CODIGO DIFERENTE!"); som(8); }
       }
-      if (in.start && !ant.start) confirmar_custom();
+      else if (in.start && !ant.start) {
+        /* B apertado aqui dentro e segurado ao voltar nao
+           carrega sozinho: so vale depois de solto na luta */
+        if (in.b) b_espera_soltar = 1;
+        confirmar_custom();
+      }
       if (estado == T_CUSTOM) desenhar_custom();
       else desenhar_luta();
       break;
@@ -3432,12 +4356,17 @@ void motor_frame(Entrada in) {
       texto_c(132, 1, COR(214, 234, 255), "START: CONTINUAR");
       texto_c(144, 1, COR(255, 236, 150), "X: LOJA DE CHIPS");
       texto_c(156, 1, COR(255, 190, 190), "SELECT: DESISTIR");
-      if (in.x && !ant.x) {
+      /* uma acao por quadro, na ordem da tela; desistir (SELECT)
+         nunca vence START/X apertados junto */
+      if (in.start && !ant.start) {
+        if (in.b) b_espera_soltar = 1; /* idem Custom */
+        estado = T_LUTA;
+      }
+      else if (in.x && !ant.x) {
         loja_volta = T_PAUSA; loja_confirmando = 0;
         loja_msg[0] = 0; loja_msg_timer = 0; estado = T_LOJA; som(7);
       }
-      if (in.start && !ant.start) estado = T_LUTA;
-      if (in.select && !ant.select) {
+      else if (in.select && !ant.select) {
         /* desistir nao pode perder moedas/recorde da partida */
         if (pontuacao > recorde) recorde = pontuacao;
         salvar();

@@ -11,13 +11,25 @@
 #include <stdlib.h>
 #include <string.h>
 #include "motor.h"
+#include "logo_som.h"
+#include "logo_efeito.h" /* fade/zoom/brilho da logo */ /* riff oficial da logo Team Darkness Metal */
+#include "log_jogo.h"
+#include "sprites_t3x.h" /* atlas gfx/sprites.t3s (logo_team = idx 0) */
 #define PI_D 3.14159265358979323846
+/* Versao nomeada: 3.1.0 foi a do .cia da renomeacao
+ * (2026-12-20); a 3.2.0 junta o Continuar (2026-12-28, antes
+ * marcador dev-2026-12-28) e o logo Team Darkness Metal na
+ * abertura. O makerom do workflow acompanha (-major 3 -minor 2). */
+#define RF_VERSAO "3.2.0"
 
 static C3D_RenderTarget *topT, *botT;
 static C2D_TextBuf buf;
 static C3D_Tex fbTex;
 static Tex3DS_SubTexture fbSub;
 static C2D_Image fbImg;
+/* O que ja ligou, pra desligar cada servico uma vez so
+ * em qualquer saida (normal, HOME ou erro na abertura). */
+static int g_gfx_ok, g_c3d_ok, g_c2d_ok, g_tex_ok, g_loop_ok;
 
 static void texto(float x, float y, float s, u32 c, const char *t) {
   if (!buf || !t) return;
@@ -50,7 +62,14 @@ static int dsp_disponivel(void) {
   fclose(f); return 1;
 }
 static void audio_iniciar(void) {
-  if (!dsp_disponivel() || ndspInit() != 0) return;
+  if (!dsp_disponivel()) {
+    logJogo("AVISO", "audio_mudo", "sem sdmc:/3ds/dspfirm.cdc");
+    return;
+  }
+  if (ndspInit() != 0) {
+    logJogo("AVISO", "audio_mudo", "ndspInit falhou");
+    return;
+  }
   ndspSetOutputMode(NDSP_OUTPUT_STEREO);
   g_ndsp = 1;
 }
@@ -140,7 +159,7 @@ static void tocar_som(int id) {
 }
 static void audio_encerrar(void) {
   if (g_ndsp) {
-    for (int ch = 0; ch < 8; ch++) ndspChnWaveBufClear(ch);
+    for (int ch = 0; ch < 8; ch++) { ndspChnSetPaused(ch, true); ndspChnWaveBufClear(ch); }
     ndspExit();
     g_ndsp = 0;
   }
@@ -149,18 +168,126 @@ static void audio_encerrar(void) {
     if (g_som_buf[ch]) { linearFree(g_som_buf[ch]); g_som_buf[ch] = NULL; }
 }
 
+/* Desliga tudo que ligou, uma vez so, na mesma ordem da
+ * saida normal ja auditada em 2026-12-22 (sincronizar a
+ * GPU antes de apagar textura/target). Antes, a saida de
+ * erro na abertura vazava topT/botT/fbTex ja criados e
+ * cada caminho desligava um conjunto diferente. */
+static void encerrar_tudo(void) {
+  if (g_c3d_ok && g_loop_ok) C3D_FrameSync();
+  audio_encerrar();
+  if (g_tex_ok) { C3D_TexDelete(&fbTex); g_tex_ok = 0; }
+  if (buf) { C2D_TextBufDelete(buf); buf = NULL; }
+  if (g_c2d_ok) { C2D_Fini(); g_c2d_ok = 0; }
+  if (topT) { C3D_RenderTargetDelete(topT); topT = NULL; }
+  if (botT) { C3D_RenderTargetDelete(botT); botT = NULL; }
+  if (g_c3d_ok) { C3D_Fini(); g_c3d_ok = 0; }
+  if (g_gfx_ok) { gfxExit(); g_gfx_ok = 0; }
+}
+/* Migalha de tela pro log (estado do motor, sem dado
+ * pessoal). logJogoTela ignora repetida, entao pode
+ * chamar todo quadro. */
+static void log_tela_atual(void) {
+  static const char *nomes[] = {"TITULO", "AJUDA", "SELECAO",
+                                "LUTA",   "CUSTOM", "PAUSA",
+                                "FIM",    "LOJA"};
+  char debug[512];
+  motor_debug(debug, sizeof debug);
+  const char *p = strstr(debug, "estado=");
+  int estado = p ? atoi(p + 7) : -1;
+  if (estado >= 0 && estado < 8) logJogoTela(nomes[estado]);
+}
+
+/* Logo da desenvolvedora (Team Darkness Metal, aprovada pelo
+ * Guigo em 2026-12-29 p/ todos os projetos): tela de cima cheia
+ * 400x240 por ~144 quadros (2,4 s, igual ao Aquela Galera), com
+ * fade nas pontas; qualquer botao/toque pula. Vem do atlas
+ * embutido (gfx/sprites.t3s, so o logo no indice 0) — sem
+ * romfs, como o resto do jogo. Falha ao carregar NAO impede o
+ * jogo: segue direto pro titulo. HOME/fechar durante o logo
+ * devolve 0 e o main cai na limpeza unica (encerrar_tudo).
+ * A folha e liberada aqui mesmo, depois de sincronizar a GPU
+ * (nunca apagar textura com quadro na fila). */
+static int mostrar_logo_team(void) {
+  C2D_SpriteSheet folha =
+      C2D_SpriteSheetLoadFromMem(sprites_t3x, sprites_t3x_size);
+  if (folha == NULL) {
+    logJogo("AVISO", "logo_falhou", "atlas nao carregou; segue sem logo");
+    return 1;
+  }
+  C2D_Image img = C2D_SpriteSheetGetImage(folha, 0);
+  if (!img.subtex || img.subtex->width == 0 ||
+      img.subtex->height == 0) {
+    logJogo("AVISO", "logo_falhou", "imagem do logo invalida; segue sem logo");
+    C2D_SpriteSheetFree(folha);
+    return 1;
+  }
+  int continuar = 1;
+  logo_som_tocar(); /* riff junto da logo, antes da UI/BGM */
+  for (int quadro = 0; quadro < 144; quadro++) {
+    if (!aptMainLoop()) { continuar = 0; break; } /* HOME */
+    hidScanInput();
+    if (hidKeysDown() != 0) break; /* qualquer botao pula */
+    int alfa = logo_efeito_alfa(quadro);
+    int brilho = logo_efeito_brilho(quadro);
+    float escala = logo_efeito_escala(quadro);
+    g_loop_ok = 1; /* desenho rodou: encerrar_tudo sincroniza */
+    C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+    C2D_TargetClear(topT, C2D_Color32(0, 0, 0, 255));
+    C2D_SceneBegin(topT);
+    C2D_DrawImageAt(img, (400.0f - 400.0f * escala) / 2.0f,
+                    (240.0f - 240.0f * escala) / 2.0f, 0.1f, NULL,
+                    400.0f * escala / img.subtex->width,
+                    240.0f * escala / img.subtex->height);
+    if (brilho > 0)
+      C2D_DrawRectSolid(0, 0, 0.45f, 400, 240,
+                        C2D_Color32(255, 255, 255, (u8)brilho));
+    if (alfa > 0)
+      C2D_DrawRectSolid(0, 0, 0.5f, 400, 240,
+                        C2D_Color32(0, 0, 0, (u8)alfa));
+    C2D_TargetClear(botT, C2D_Color32(0, 0, 0, 255));
+    C2D_SceneBegin(botT);
+    C3D_FrameEnd(0);
+  }
+  logo_som_parar(); /* pular/HOME/fim corta o riff antes da BGM */
+  C3D_FrameSync(); /* GPU parada antes de liberar a textura */
+  C2D_SpriteSheetFree(folha);
+  logJogo("INFO", "logo_team", "continuar=%d", continuar);
+  return continuar;
+}
+
 int main(void) {
+  /* Log primeiro de tudo: se fechar na abertura, a
+   * proxima vez o log conta onde parou. */
+  logJogoIniciar(NULL, RF_VERSAO);
   gfxInitDefault();
+  g_gfx_ok = 1;
   gfxSet3D(false);
-  if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) { gfxExit(); return 1; }
-  if (!C2D_Init(C2D_DEFAULT_MAX_OBJECTS)) { C3D_Fini(); gfxExit(); return 1; }
+  if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {
+    logJogo("ERRO", "abertura_falhou", "C3D_Init");
+    encerrar_tudo();
+    logJogoEncerrar("erro_abertura");
+    return 1;
+  }
+  g_c3d_ok = 1;
+  if (!C2D_Init(C2D_DEFAULT_MAX_OBJECTS)) {
+    logJogo("ERRO", "abertura_falhou", "C2D_Init");
+    encerrar_tudo();
+    logJogoEncerrar("erro_abertura");
+    return 1;
+  }
+  g_c2d_ok = 1;
   C2D_Prepare();
   topT = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
   botT = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
   buf = C2D_TextBufNew(8192);
-  if (!topT || !botT || !buf || !C3D_TexInit(&fbTex, 512, 256, GPU_RGBA8)) {
-    if (buf) C2D_TextBufDelete(buf);
-    C2D_Fini(); C3D_Fini(); gfxExit();
+  g_tex_ok = C3D_TexInit(&fbTex, 512, 256, GPU_RGBA8) ? 1 : 0;
+  if (!topT || !botT || !buf || !g_tex_ok) {
+    logJogo("ERRO", "abertura_falhou",
+            "target_cima=%d target_baixo=%d texto=%d textura=%d",
+            topT != NULL, botT != NULL, buf != NULL, g_tex_ok);
+    encerrar_tudo();
+    logJogoEncerrar("erro_abertura");
     return 1;
   }
   C3D_TexSetFilter(&fbTex, GPU_NEAREST, GPU_NEAREST);
@@ -169,10 +296,24 @@ int main(void) {
   fbSub.right = FB_W / 512.0f; fbSub.bottom = 1.0f - FB_H / 256.0f;
   fbImg.tex = &fbTex; fbImg.subtex = &fbSub;
 
+  /* Logo Team Darkness Metal depois do C2D/targets e antes do
+   * titulo (motor/audio so ligam depois: a musica comeca no
+   * menu). HOME no logo: limpeza unica e encerramento limpo,
+   * igual a saida pelo HOME no jogo. */
+  if (!mostrar_logo_team()) {
+    logJogo("INFO", "saida_loop", "aptMainLoop falso no logo (HOME/fechar)");
+    encerrar_tudo();
+    logJogoEncerrar("home_ou_fechar");
+    return 0;
+  }
+
   motor_iniciar(NULL);
   audio_iniciar();
+  logJogo("INFO", "abertura_ok", "audio=%d log=%s", g_ndsp,
+          logJogoCaminho());
 
   while (aptMainLoop()) {
+    g_loop_ok = 1;
     hidScanInput();
     u32 held = hidKeysHeld();
     circlePosition cp; hidCircleRead(&cp);
@@ -187,9 +328,13 @@ int main(void) {
     in.y = !!(held & KEY_Y);
     in.l = !!(held & KEY_L);
     in.r = !!(held & KEY_R);
+    /* START e pausa/confirmar no motor (nao e sair);
+     * sair e pelo HOME, que faz aptMainLoop devolver
+     * falso e cair na limpeza abaixo. */
     in.start = !!(held & KEY_START);
     in.select = !!(held & KEY_SELECT);
     motor_frame(in);
+    log_tela_atual();
     int musica = motor_musica_pedido();
     if (musica >= 0) tocar_musica(musica);
     int som;
@@ -215,9 +360,11 @@ int main(void) {
     }
     C3D_FrameEnd(0);
   }
-  audio_encerrar();
-  C3D_TexDelete(&fbTex);
-  C2D_TextBufDelete(buf);
-  C2D_Fini(); C3D_Fini(); gfxExit();
+  /* HOME/fechar: aptMainLoop falso. Limpeza unica e so
+   * depois o encerramento_limpo no log (se travar na
+   * limpeza, a proxima abertura acusa sessao aberta). */
+  logJogo("INFO", "saida_loop", "aptMainLoop falso (HOME/fechar)");
+  encerrar_tudo();
+  logJogoEncerrar("home_ou_fechar");
   return 0;
 }

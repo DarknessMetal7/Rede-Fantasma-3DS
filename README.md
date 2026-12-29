@@ -1,5 +1,13 @@
 # Rede Fantasma — Caçador de Virus (3DS)
 
+**Versão 3.2.0** — junta o **Continuar** (checkpoint da próxima fase no
+
+> **Som da logo (2026-12-29):** a logo Team Darkness Metal entra com fade-in suave, zoom sutil centrado sem cortar, leve pulso de brilho e fade-out; junto dela toca o riff de guitarra metal oficial aprovado pelo Guigo, embutido em 22050 Hz e volume seguro; pular a logo corta o som, a BGM só começa depois e falha de áudio nunca impede o app de abrir. No teste em aparelho, confira efeito e som na logo, corte ao pular/HOME e BGM sem sobreposição.
+menu do título) e a abertura com o logo da desenvolvedora **Team
+Darkness Metal** (tela de cima cheia por ~2,4 s, qualquer botão pula).
+Para testar esta versão: **desinstale o `.cia` antigo e instale o
+novo** (nunca por cima).
+
 Jogo original em português brasileiro, feito por **DarknessMetal7**, inspirado
 nas mecânicas clássicas de batalha em grade com chips (estilo Mega Man Battle
 Network) e nos homebrews de caça a fantasmas e vírus em ondas. Personagens,
@@ -65,9 +73,14 @@ outro homebrew.
   Dados, Fornalha Binária, Lago Congelado, Floresta de Circuitos,
   Cemitério Digital, **Porto Neon**, **Deserto de Silício** e **Trono do
   Rei** (chefe Rei Fantasma no fim), além do **modo infinito** por pontos,
-  que também passeia pelos cenários. Recorde, moedas e pasta de chips
-  salvos no SD (`sdmc:/rede-fantasma-save.bin`) — save antigo abre sem
-  quebrar, começando com 0 moedas e os 12 chips iniciais.
+  que também passeia pelos cenários. **Continuar**: fechar uma fase grava
+  o checkpoint da próxima (lutador, fase, pontos e HP já curado) e o menu
+  do título ganha **CONTINUAR - FASE N**, retomando dali mesmo fechando o
+  jogo na loja; morrer ou desistir mantém o checkpoint, zerar limpa e o
+  modo infinito não sobrescreve. Recorde, moedas e pasta de chips salvos
+  no SD (`sdmc:/rede-fantasma-save.bin`) — save antigo abre sem quebrar,
+  começando com 0 moedas e os 12 chips iniciais, e continua da fase
+  liberada escolhendo o lutador.
 - Música chiptune e efeitos sintetizados no aparelho (sem `dspfirm.cdc`
   o jogo abre mudo, sem travar).
 - **Lutadores estilo NetNavi anime GBA SP, arte 100% nossa por código**: proporções anime, olhos grandes com brilho, capacetes/armaduras estilizadas com emblema no peito, disco de ouvido, ombreiras, luvas e botas grandes, contorno limpo e cel-shading chapado de 2–3 tons (sem degradê borrado), mantendo a identidade de cada amigo (cabelão roxo cacheado e garras do Darkness, barba do Batuta, óculos do Nuscas, boné e fones do Piu, faixa de judô do Mushi e bandana do Alex). Inimigos com olhos anime maiores e rostinho no curandeiro.
@@ -105,7 +118,7 @@ outro homebrew.
 Funciona em Old 3DS, Old 3DS XL, New 3DS, New 3DS XL, 2DS e New 2DS XL
 (`SystemMode: 64MB`, sem efeito 3D obrigatório). Requer console destravado
 (CFW/Luma3DS). Para testar uma versão nova: desinstale o `.cia` antigo e
-instale o novo.
+instale o novo (nunca por cima).
 
 ## Build
 
@@ -114,7 +127,9 @@ entradas simuladas — incluindo save antigo, loja, compra e chip novo em
 uso — e `tools/teste_interno.c`, que confere moedas, bônus, os 48 chips,
 os inimigos e cenários novos direto no motor), compila o `.3dsx`/`.smdh`
 com devkitARM e gera o `.cia`
-com bannertool/makerom. Arte do banner/ícone e som do banner são gerados por
-`tools/gerar_arte.py` e já vão prontos no repositório.
+com bannertool/makerom (`.cia` 3.2.0). Arte do banner/ícone e som do banner
+são gerados por `tools/gerar_arte.py` e já vão prontos no repositório; o
+logo da abertura vai embutido no atlas `gfx/sprites.t3s` (só
+`gfx/logo_team.png`, índice 0), sem romfs.
 
 By DarknessMetal7
