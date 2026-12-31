@@ -59,6 +59,12 @@ static inline size_t C2D_TextParse(C2D_Text *texto, C2D_TextBuf buf,
   (void)texto; (void)buf; (void)str; return 0;
 }
 static inline void C2D_TextOptimize(C2D_Text *texto) { (void)texto; }
+static inline void C2D_TextGetDimensions(const C2D_Text *texto,
+    float scaleX, float scaleY, float *outWidth, float *outHeight) {
+  (void)texto; (void)scaleX; (void)scaleY;
+  if (outWidth) *outWidth = 0.0f;
+  if (outHeight) *outHeight = 0.0f;
+}
 static inline void C2D_DrawText(const C2D_Text *texto, u32 flags,
                                 float x, float y, float z,
                                 float sx, float sy, ...) {

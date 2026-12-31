@@ -201,7 +201,7 @@ static void log_tela_atual(void) {
 /* Logo da desenvolvedora (Team Darkness Metal, aprovada pelo
  * Guigo em 2026-12-29 p/ todos os projetos): tela de cima cheia
  * 400x240 por ~144 quadros (2,4 s, igual ao Aquela Galera), com
- * fade nas pontas; qualquer botao/toque pula. Vem do atlas
+ * fade nas pontas; botao/toque nao pula. Vem do atlas
  * embutido (gfx/sprites.t3s, so o logo no indice 0) — sem
  * romfs, como o resto do jogo. Falha ao carregar NAO impede o
  * jogo: segue direto pro titulo. HOME/fechar durante o logo
@@ -209,6 +209,46 @@ static void log_tela_atual(void) {
  * A folha e liberada aqui mesmo, depois de sincronizar a GPU
  * (nunca apagar textura com quadro na fila). */
 static int mostrar_logo_team(void) {
+  /* Etapa 1 da intro da desenvolvedora (2026-12-30): texto
+   * "Team Darkness Metal Apresenta" por 90 quadros (1,5 s),
+   * fade de entrada/saida, fundo preto (sem branco), ANTES
+   * da logo com o riff (etapa 2, logo abaixo). NAO pulavel:
+   * botao/toque e consumido e ignorado (nao vaza pra UI);
+   * so o HOME do sistema fecha: aptMainLoop falso devolve o
+   * retorno de saida e o main vai pra limpeza, sem UI/BGM. */
+  if (topT != NULL && botT != NULL) {
+      int qa;
+      for (qa = 0; qa < LOGO_APRESENTA_QUADROS; qa++) {
+          int alfa;
+          if (!aptMainLoop()) return 0; /* HOME */
+          hidScanInput();
+          (void)hidKeysDown(); /* consome: nao pula */
+          alfa = logo_apresenta_alfa(qa);
+          g_loop_ok = 1; /* desenho rodou */
+          C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+          C2D_TargetClear(topT, C2D_Color32(0, 0, 0, 255));
+          C2D_SceneBegin(topT);
+          float w1 = 0.0f, h1 = 0.0f, w2 = 0.0f, h2 = 0.0f;
+          if (buf) { C2D_Text tx; C2D_TextBufClear(buf);
+          C2D_TextParse(&tx, buf, "Team Darkness Metal");
+          C2D_TextOptimize(&tx);
+          C2D_TextGetDimensions(&tx, 0.70f, 0.70f, &w1, &h1);
+          C2D_TextBufClear(buf);
+          C2D_TextParse(&tx, buf, "Apresenta");
+          C2D_TextOptimize(&tx);
+          C2D_TextGetDimensions(&tx, 0.52f, 0.52f, &w2, &h2); }
+          texto(200.0f - w1 / 2.0f, 96.0f, 0.70f,
+              C2D_Color32(248, 246, 255, 255), "Team Darkness Metal");
+          texto(200.0f - w2 / 2.0f, 132.0f, 0.52f,
+              C2D_Color32(147, 82, 255, 255), "Apresenta");
+          if (alfa > 0)
+              C2D_DrawRectSolid(0.0f, 0.0f, 0.99f, 400.0f, 240.0f,
+                                C2D_Color32(0, 0, 0, (u8)alfa));
+          C2D_TargetClear(botT, C2D_Color32(0, 0, 0, 255));
+          C2D_SceneBegin(botT);
+          C3D_FrameEnd(0);
+      }
+  }
   C2D_SpriteSheet folha =
       C2D_SpriteSheetLoadFromMem(sprites_t3x, sprites_t3x_size);
   if (folha == NULL) {
@@ -227,7 +267,7 @@ static int mostrar_logo_team(void) {
   for (int quadro = 0; quadro < 144; quadro++) {
     if (!aptMainLoop()) { continuar = 0; break; } /* HOME */
     hidScanInput();
-    if (hidKeysDown() != 0) break; /* qualquer botao pula */
+    (void)hidKeysDown(); /* nao pulavel: consome o botao */
     int alfa = logo_efeito_alfa(quadro);
     int brilho = logo_efeito_brilho(quadro);
     float escala = logo_efeito_escala(quadro);
@@ -249,7 +289,7 @@ static int mostrar_logo_team(void) {
     C2D_SceneBegin(botT);
     C3D_FrameEnd(0);
   }
-  logo_som_parar(); /* pular/HOME/fim corta o riff antes da BGM */
+  logo_som_parar(); /* HOME/fim corta o riff antes da BGM */
   C3D_FrameSync(); /* GPU parada antes de liberar a textura */
   C2D_SpriteSheetFree(folha);
   logJogo("INFO", "logo_team", "continuar=%d", continuar);
