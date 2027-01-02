@@ -9,18 +9,20 @@
 > **Reauditoria local em 2026-12-22 (sem upload, sem declarar pronto):**
 > testes de host re-rodados e verdes — `tools/teste_host.c` (39 checagens
 > OK: save antigo, loja, compra, chip novo em uso, sessão longa) e
-> `tools/teste_interno.c` (43 checagens OK: 48 chips, moedas/bônus, loja,
-> inimigos e cenários novos, save com teto e `.bak`), os dois também com
-> AddressSanitizer/UBSan sem erro. Isso é só o motor no PC; **não** prova
-> o `.cia` no aparelho — o teste abaixo continua pendente, desinstalando
-> o `.cia` antigo e instalando o novo (nunca por cima).
+> `tools/teste_interno.c` (43 checagens OK na época; 139 em 2027-01-01:
+> 48 chips, moedas/bônus, loja, inimigos e cenários novos, save com teto
+> e `.bak`, Continuar), os dois também com AddressSanitizer/UBSan sem
+> erro. Isso é só o motor no PC; **não** prova o `.cia` no aparelho — o
+> teste abaixo continua pendente, desinstalando o `.cia` antigo e
+> instalando o novo (nunca por cima).
 >
-> **Decisão pendente do Guigo (não mexer sem ele escolher):** o save já
-> guarda a fase liberada (`fase_liberada`), mas o título só tem NOVO JOGO /
-> MODO INFINITO / COMO JOGAR / LOJA DE CHIPS — não há "Continuar" nem
-> seleção de fase. Perguntar a ele qual dos dois quer (ou nenhum) antes
-> de implementar; até lá, NOVO JOGO sempre começa da fase 1 mantendo
-> moedas, pasta de chips e recorde.
+> **Atualizado em 2027-01-01:** o Guigo escolheu o **Continuar**
+> (2026-12-28) e ele já está no jogo (3.2.0): com checkpoint salvo, o
+> título mostra "CONTINUAR - FASE N" como primeira opção (5 opções;
+> sem checkpoint são 4). A abertura também ganhou a introdução da
+> desenvolvedora (2026-12-30): "Team Darkness Metal Apresenta" e depois
+> a logo completa com o riff, **não pulável** por botão/toque. Os itens
+> abaixo já cobrem os dois.
 
 ## Antes de começar (ordem segura)
 
@@ -52,10 +54,14 @@
 
 ## Teste rápido (primeiro, ~10 minutos)
 
+- [ ] Ao abrir, aparece a introdução da desenvolvedora: "Team Darkness
+      Metal Apresenta" e depois a logo completa com o riff de guitarra,
+      sem pular apertando botão/toque; só depois vem o título.
 - [ ] O jogo abre sem crash e chega na tela de título (música tocando se
       houver `dspfirm.cdc`; tela de baixo com recorde e moedas).
-- [ ] Menu do título navega com direcional/Circle Pad nas 4 opções
-      (novo jogo, modo infinito, como jogar, loja de chips).
+- [ ] Menu do título navega com direcional/Circle Pad nas opções
+      (novo jogo, modo infinito, como jogar, loja de chips — e
+      "Continuar - Fase N" na frente, quando há checkpoint salvo).
 - [ ] "Como jogar" abre e volta com A/B/SELECT.
 - [ ] Seleção mostra **só os 6 amigos** — Darkness, Batuta, Nuscas, Piu,
       Mushi e Alex (nada de Ceifador) — e navega nos 6 sem sair da tela.
@@ -64,6 +70,9 @@
 - [ ] B atira o buster; segurar B carrega e soltar dá o tiro forte.
 - [ ] START pausa e START volta; SELECT na pausa desiste e volta ao título.
 - [ ] Fechar pelo HOME e reabrir: recorde/moedas continuam os mesmos.
+- [ ] Continuar: avançar pelo menos uma fase, fechar pelo HOME, reabrir
+      e escolher "Continuar - Fase N": volta na fase/pontos/HP do
+      checkpoint, com o lutador escolhido de novo na seleção.
 - [ ] Fechar pelo HOME sem crash (não trava na tela preta nem volta com
       erro do sistema); START continua sendo pausa, não sair.
 - [ ] Depois de abrir e fechar uma vez, existe `sdmc:/rede-fantasma.log`

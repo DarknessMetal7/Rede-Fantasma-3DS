@@ -7651,6 +7651,13 @@ int main(void) {
   conferir(moedas == 4321 && recorde == 222 && cont_pers == -1 &&
            cont_fase == 3,
            "extensao corrompida: save sobrevive, Continuar cai pra fase");
+  /* regressao 2026-12-31: extensao valida com fase 0 mas lutador
+     gravado nao pode voltar com Continuar fantasma */
+  cont_pers = 2; cont_fase = 0; cont_pontos = 900; cont_hp = 400;
+  salvar(); motor_iniciar("/tmp");
+  conferir(cont_pers == -1 && cont_fase == 0 && cont_pontos == 0 &&
+           cont_hp == 0,
+           "Continuar com fase 0 limpa lutador/pontos/HP");
   remove("/tmp/rede-fantasma-save.bin");
   remove("/tmp/rede-fantasma-save.bin.bak");
   motor_iniciar("/tmp");
@@ -8138,6 +8145,674 @@ int main(void) {
     }
     conferir(furacao_fila_ok,
              "furacao puxa a fila sem depender do slot");
+  }
+
+  /* rodada 2026-12-31 23:04: glifo do "=" da tela de ajuda
+     (antes saia em branco entre FASE e BONUS) */
+  {
+    int pixels = 0;
+    memset(fb, 0, sizeof fb);
+    texto(10, 10, 1, COR(255, 255, 255), "=");
+    for (int i = 0; i < FB_W * FB_H; i++) if (fb[i]) pixels++;
+    conferir(pixels == 6, "glifo = desenhado (ajuda sem dano)");
+  }
+
+  /* rodada 2027-01-01 00:04: larguras de texto nas telas.
+     Cartao Custom tem 52px (nome quebrado no espaco ou no "+",
+     ex. RECUPERA+ vazava com 53px); descricao da loja cabe no
+     painel de 144px; faixa de cenario em esc 3 cabe nos 400px. */
+  {
+    int ok = 1;
+    for (int i = 0; i < TOTAL_CHIPS; i++) {
+      char nome[24]; snprintf(nome, sizeof nome, "%s", CHIPS[i].nome);
+      char *corte = strchr(nome, ' ');
+      if (!corte && largura_texto(nome, 1) > 50) corte = strchr(nome, '+');
+      if (corte) {
+        char *resto = corte + (corte[0] == ' ' ? 1 : 0);
+        *corte = 0;
+        if (largura_texto(nome, 1) > 50) ok = 0;
+        if (largura_texto(resto, 1) > 50) ok = 0;
+      } else if (largura_texto(nome, 1) > 50) ok = 0;
+      char desc[64]; snprintf(desc, sizeof desc, "%s", CHIPS[i].desc);
+      char *nl = strchr(desc, '\n');
+      if (nl) *nl = 0;
+      if (largura_texto(desc, 1) > 140) ok = 0;
+      if (nl && largura_texto(nl + 1, 1) > 140) ok = 0;
+    }
+    for (int i = 0; i < TOTAL_FASES; i++)
+      if (largura_texto(CENARIOS[i].nome, 3) > FB_W) ok = 0;
+    conferir(ok, "textos cabem: cartao Custom, descricao loja, faixa");
+  }
+
+  /* rodada 2027-01-01 01:04: teto da pontuacao. Moedas/recorde
+     ja paravam em VALOR_MAX_SAVE, mas os pontos em memoria nao:
+     farm no infinito passava do que o save guarda, invadia o
+     icone das moedas no HUD com 9 digitos e podia estourar o int.
+     Vale pros dois ganhos (abate e bonus de fase) e pra entrada
+     da partida (Continuar). */
+  {
+    int ok = 1;
+    base_borda();
+    pontuacao = VALOR_MAX_SAVE - 50;
+    por_inimigo(0, E_FANTASMA, 4, 1, 10);
+    dano_inimigo(0, 999, 1);
+    if (pontuacao != VALOR_MAX_SAVE) ok = 0;
+    base_borda();
+    etapa = 1; abatidos_v = cota_virus;
+    memset(inimigos, 0, sizeof inimigos);
+    pontuacao = VALOR_MAX_SAVE - 10;
+    Entrada vazia = {0};
+    atualizar_luta(vazia);
+    if (pontuacao != VALOR_MAX_SAVE) ok = 0;
+    pers_sel = 0; modo_infinito = 1;
+    iniciar_partida(1, VALOR_MAX_SAVE + 5000, 0);
+    if (pontuacao != VALOR_MAX_SAVE) ok = 0;
+    modo_infinito = 0;
+    conferir(ok, "pontuacao para no teto do save (abate, bonus, entrada)");
+  }
+
+  /* rodada 2027-01-01 03:04: numero flutuante e aviso mostram
+     o ganho real, nao o nominal cortado pelo teto (HP cheio
+     exibia "+80" sem curar; carteira cheia prometia moedas) */
+  {
+    int ok = 1;
+    base_borda();
+    j_hp = 970; j_hp_max = 1000;
+    memset(numeros, 0, sizeof numeros);
+    usar_chip(4); /* RECUPERA 80, so cabem 30 */
+    if (j_hp != 1000 || strcmp(aviso, "+30 HP")) ok = 0;
+    int viu30 = 0, viu80 = 0;
+    for (int i = 0; i < 24; i++) if (numeros[i].ativo) {
+      if (numeros[i].valor == 30) viu30 = 1;
+      if (numeros[i].valor == 80) viu80 = 1;
+    }
+    if (!viu30 || viu80) ok = 0;
+    memset(numeros, 0, sizeof numeros);
+    usar_chip(19); /* HP cheio: +0, sem numero de cura */
+    if (strcmp(aviso, "+0 HP E REGENERAÇÃO")) ok = 0;
+    for (int i = 0; i < 24; i++)
+      if (numeros[i].ativo) ok = 0;
+    moedas = VALOR_MAX_SAVE - 10;
+    memset(numeros, 0, sizeof numeros);
+    ganhar_moedas(50, 100, 100); /* so entram 10 */
+    viu30 = 0;
+    for (int i = 0; i < 24; i++) if (numeros[i].ativo) {
+      if (numeros[i].valor == 10) viu30 = 1;
+      if (numeros[i].valor == 50) ok = 0;
+    }
+    if (!viu30 || moedas != VALOR_MAX_SAVE) ok = 0;
+    memset(numeros, 0, sizeof numeros);
+    ganhar_moedas(50, 100, 100); /* carteira cheia: nada entra */
+    for (int i = 0; i < 24; i++)
+      if (numeros[i].ativo) ok = 0;
+    conferir(ok, "cura/moedas mostram o ganho real no teto");
+  }
+
+  /* rodada 2027-01-01 04:04: especiais do Piu e do Batuta.
+     Piu: as 3 notas iam todas no mais fraco (se ele caia na
+     primeira, as outras perdiam o alvo e ignoravam o campo);
+     agora uma em cada, repetindo so com menos de 3 vivos.
+     Batuta: a onda rachava so os paineis da frente, mas o
+     dano pegava tambem quem estava atras dele na linha. */
+  {
+    int ok = 1;
+    base_borda();
+    jogador = 3; especial_medidor = 100;
+    por_inimigo(0, E_CANHAO, 4, 0, 30);
+    por_inimigo(1, E_CANHAO, 4, 1, 200);
+    por_inimigo(2, E_CANHAO, 5, 2, 300);
+    usar_especial();
+    int alvos[3] = {-1, -1, -1}, n = 0;
+    for (int k = 0; k < 32; k++)
+      if (tiros[k].ativo && tiros[k].dono == 0 && n < 3)
+        alvos[n++] = tiros[k].alvo;
+    if (n != 3 || alvos[0] != 0 || alvos[1] != 1 || alvos[2] != 2)
+      ok = 0;
+    base_borda();
+    jogador = 3; especial_medidor = 100;
+    por_inimigo(0, E_CANHAO, 4, 1, 500);
+    usar_especial(); /* um so: as 3 notas nele mesmo */
+    n = 0;
+    for (int k = 0; k < 32; k++)
+      if (tiros[k].ativo && tiros[k].dono == 0) {
+        n++; if (tiros[k].alvo != 0) ok = 0;
+      }
+    if (n != 3) ok = 0;
+    base_borda();
+    jogador = 1; especial_medidor = 100;
+    por_inimigo(0, E_CANHAO, 0, 1, 500); /* atras do Batuta */
+    por_inimigo(1, E_CANHAO, 4, 1, 500); /* na frente, mesma linha */
+    usar_especial();
+    if (inimigos[0].hp != 500 || inimigos[1].hp != 370) ok = 0;
+    conferir(ok, "especial Piu espalha notas, Batuta so pra frente");
+  }
+
+  /* rodada 2027-01-01 05:04: o ganho real da rodada 03:04
+     valia pro numero flutuante, mas o aviso do IMA, o bonus
+     anunciado na loja e o contador "(+N NA PARTIDA)" da tela
+     final ainda somavam o nominal cortado pelo teto */
+  {
+    int ok = 1;
+    base_borda();
+    moedas = VALOR_MAX_SAVE - 10;
+    moedas_ganhas_partida = 0;
+    por_inimigo(0, E_CANHAO, 4, 1, 500);
+    usar_chip(47); /* IMA: nominal 50, so cabem 10 */
+    if (moedas != VALOR_MAX_SAVE || moedas_ganhas_partida != 10 ||
+        strcmp(aviso, "+10 MOEDAS DE DADOS!")) ok = 0;
+    base_borda();
+    fase = 1; etapa = 1; abatidos_v = cota_virus;
+    dano_na_fase = 1; /* bonus nominal 40 */
+    moedas = VALOR_MAX_SAVE - 10;
+    moedas_ganhas_partida = 0;
+    Entrada vazia = {0};
+    atualizar_luta(vazia); /* fecha a fase e cai na loja */
+    if (moedas != VALOR_MAX_SAVE || moedas_ganhas_partida != 10 ||
+        ultimo_bonus != 10 || !strstr(loja_msg, "BÔNUS +10 MOEDAS"))
+      ok = 0;
+    conferir(ok, "ima, bonus e contador mostram moedas que entraram");
+  }
+
+  /* rodada 2027-01-01 06:04: fechar pelo HOME no meio da
+     fase (pausa/Custom/loja da pausa) perdia as moedas
+     ganhas na fase e um recorde novo, porque salvar() so
+     rodava ao morrer, desistir, comprar ou fechar a fase.
+     motor_encerrar() guarda sem mexer no checkpoint do
+     Continuar, e antes do motor_iniciar nao grava nada. */
+  {
+    int ok = 1;
+    base_borda();
+    estado = T_PAUSA;
+    moedas = 4321; pontuacao = 9876; recorde = 100;
+    fase_liberada = 2;
+    cont_pers = 1; cont_fase = 2; cont_pontos = 500; cont_hp = 300;
+    motor_encerrar();
+    moedas = 0; recorde = 0;
+    cont_pers = -1; cont_fase = 0; cont_pontos = 0; cont_hp = 0;
+    carregar();
+    if (moedas != 4321 || recorde != 9876 || cont_pers != 1 ||
+        cont_fase != 2 || cont_pontos != 500 || cont_hp != 300)
+      ok = 0;
+    /* HOME no logo (motor ainda nao ligou): nao apaga o save */
+    motor_ligado = 0; moedas = 1; recorde = 1;
+    motor_encerrar();
+    moedas = 0; recorde = 0; carregar();
+    if (moedas != 4321 || recorde != 9876) ok = 0;
+    motor_ligado = 1;
+    conferir(ok, "fechar pelo HOME guarda moedas/recorde da fase");
+  }
+
+  /* rodada 2027-01-01 08:04: fragmento com HP cheio era
+     gasto avisando "+0 HP" (sem efeito nenhum); agora fica
+     no painel. E voltar da selecao/ajuda pro titulo desenhava
+     a tela errada por um quadro (luta/ajuda) antes do titulo. */
+  {
+    int ok = 1;
+    base_borda();
+    j_hp = j_hp_max = 1000;
+    itens[0].ativo = 1; itens[0].col = j_col; itens[0].lin = j_lin;
+    itens[0].chip = -1;
+    coletar_itens_no_painel();
+    if (!itens[0].ativo || j_hp != 1000 ||
+        strcmp(aviso, "HP CHEIO! FRAGMENTO FICA AÍ")) ok = 0;
+    j_hp = 990; /* tomou dano: agora coleta, ganho real +10 */
+    coletar_itens_no_painel();
+    if (itens[0].ativo || j_hp != 1000 ||
+        strcmp(aviso, "FRAGMENTO +10 HP")) ok = 0;
+    static uint32_t fb_copia[FB_W * FB_H];
+    Entrada voltar = {0}; voltar.select = 1;
+    estado = T_SELECAO; memset(&ant, 0, sizeof ant);
+    motor_frame(voltar);
+    memcpy(fb_copia, fb, sizeof fb_copia);
+    desenhar_titulo(); /* mesmo quadro: tem que ser identico */
+    if (estado != T_TITULO || memcmp(fb_copia, fb, sizeof fb_copia))
+      ok = 0;
+    estado = T_AJUDA; memset(&ant, 0, sizeof ant);
+    motor_frame(voltar);
+    memcpy(fb_copia, fb, sizeof fb_copia);
+    desenhar_titulo();
+    if (estado != T_TITULO || memcmp(fb_copia, fb, sizeof fb_copia))
+      ok = 0;
+    conferir(ok, "fragmento espera HP e voltar nao pisca tela errada");
+  }
+
+  /* rodada 2027-01-01 09:04: rachado so quebrava quando o
+     jogador saia; inimigo saindo (passo ou teleporte de
+     reposicao) deixava o painel rachado pra sempre, e
+     QUEBRA/onda do Batuta rachavam o alvo sem efeito.
+     Ficar no mesmo painel nao quebra. */
+  {
+    int ok = 1;
+    base_borda();
+    por_inimigo(0, E_CANHAO, 4, 1, 1000);
+    paineis[4][1] = P_RACHADO;
+    mover_inimigo(&inimigos[0], 5, 1);
+    if (paineis[4][1] != P_BURACO || painel_timer[4][1] != 0)
+      ok = 0;
+    base_borda();
+    por_inimigo(0, E_ESPADA, 4, 1, 1000);
+    paineis[4][1] = P_RACHADO;
+    for (int c = 3; c < 6; c++) for (int l = 0; l < 3; l++)
+      if (!(c == 5 && l == 1) && !(c == 4 && l == 1))
+        paineis[c][l] = P_BURACO;
+    reposicionar_inimigo(&inimigos[0], 3, 5);
+    if (inimigos[0].col != 5 || paineis[4][1] != P_BURACO) ok = 0;
+    base_borda();
+    por_inimigo(0, E_CANHAO, 4, 1, 1000);
+    paineis[4][1] = P_RACHADO;
+    mover_inimigo(&inimigos[0], 4, 1);
+    if (paineis[4][1] != P_RACHADO) ok = 0;
+    conferir(ok, "rachado quebra quando inimigo sai do painel");
+  }
+
+  /* rodada 2027-01-01 10:04: MINA OCULTA com o campo cheio
+     (6 minas) avisava "MINA PLANTADA!" sem plantar nada: o
+     chip saia da fila e nenhuma mina nascia (alcancavel com
+     RELOGIO PARADO + Custom seguinte, ou minas que
+     atravessaram de fase). Agora a nova substitui a mais
+     velha; com vaga, planta no slot livre sem mexer em
+     ninguem. */
+  {
+    int ok = 1;
+    const int pos[6][2] = {{3,0},{3,2},{4,0},{4,2},{5,0},{5,2}};
+    base_borda();
+    por_inimigo(0, E_CANHAO, 4, 1, 1000);
+    for (int k = 0; k < 6; k++) {
+      minas[k].ativo = 1; minas[k].col = pos[k][0];
+      minas[k].lin = pos[k][1]; minas[k].timer = 420 - k * 10;
+      minas[k].dano = 90; minas[k].ordem = (unsigned)(k + 1);
+    }
+    mina_ordem = 6;
+    usar_chip(18);
+    int ativas = 0, nova = -1, velha = 0;
+    for (int k = 0; k < 6; k++) if (minas[k].ativo) {
+      ativas++;
+      if (minas[k].col == 4 && minas[k].lin == 1) nova = k;
+      if (minas[k].col == 3 && minas[k].lin == 0) velha = 1;
+    }
+    if (ativas != 6 || nova < 0 || velha ||
+        minas[nova].timer != 420 || minas[nova].dano != 90 ||
+        strcmp(aviso, "MINA PLANTADA!")) ok = 0;
+    for (int k = 1; k < 6; k++) {
+      int achou = 0;
+      for (int m = 0; m < 6; m++)
+        if (minas[m].ativo && minas[m].col == pos[k][0] &&
+            minas[m].lin == pos[k][1]) achou = 1;
+      if (!achou) ok = 0;
+    }
+    base_borda();
+    por_inimigo(0, E_CANHAO, 4, 1, 1000);
+    minas[0].ativo = 1; minas[0].col = 3; minas[0].lin = 0;
+    minas[0].timer = 300; minas[0].dano = 90; minas[0].ordem = 1;
+    mina_ordem = 1;
+    usar_chip(18);
+    ativas = 0; nova = -1;
+    for (int k = 0; k < 6; k++) if (minas[k].ativo) {
+      ativas++;
+      if (minas[k].col == 4 && minas[k].lin == 1) nova = k;
+    }
+    if (ativas != 2 || nova < 0 || minas[0].timer != 300 ||
+        minas[0].col != 3 || minas[0].lin != 0) ok = 0;
+    conferir(ok, "mina com campo cheio substitui a mais velha");
+  }
+
+  /* rodada 2027-01-01 11:04: ESPELHO + BARREIRA: o espelho
+     devolvia o dano inteiro mesmo com a barreira absorvendo
+     tudo (HP intacto) e tambem a parte segurada na barreira
+     parcial. Agora devolve so o que passa da barreira; sem
+     barreira, inteiro; fechando a cota na devolucao,
+     barreira/HP nao gastam. */
+  {
+    int ok = 1;
+    base_borda(); por_inimigo(0, E_CANHAO, 4, 1, 1000);
+    reflexo_timer = 480; barreira_hp = 120;
+    dano_jogador(30);
+    if (inimigos[0].hp != 1000 || j_hp != 500 ||
+        barreira_hp != 90) ok = 0;
+    base_borda(); por_inimigo(0, E_CANHAO, 4, 1, 1000);
+    reflexo_timer = 480; barreira_hp = 10;
+    dano_jogador(30);
+    if (inimigos[0].hp != 980 || j_hp != 480 ||
+        barreira_hp != 0) ok = 0;
+    base_borda(); por_inimigo(0, E_CANHAO, 4, 1, 1000);
+    reflexo_timer = 480; barreira_hp = 0;
+    dano_jogador(30);
+    if (inimigos[0].hp != 970 || j_hp != 470) ok = 0;
+    base_borda(); por_inimigo(0, E_CANHAO, 4, 1, 1000);
+    reflexo_timer = 480; barreira_hp = 10;
+    inimigos[0].hp = 15; abatidos_v = cota_virus - 1;
+    dano_jogador(30);
+    if (inimigos[0].ativo || j_hp != 500 ||
+        barreira_hp != 10) ok = 0;
+    conferir(ok, "espelho devolve so o dano que passa da barreira");
+  }
+
+  /* rodada 2027-01-01 12:04: BOMBA/BOMBA GRANDE da coluna
+     da frente (area dupla) na linha de cima saiam pela
+     direita ainda no alto do arco e sumiam sem explodir em
+     cruz. Agora sair pelo lado explode na coluna da borda;
+     o pouso normal recuado nao muda. */
+  {
+    int ok = 1;
+    Entrada vazio_bomba = {0};
+    for (int caso = 0; caso < 3; caso++) {
+      base_borda();
+      if (caso < 2) {
+        area_extra = 2; area_timer = 600;
+        j_col = 4; j_lin = 0; j_x = centro_x(4); j_y = centro_y(0);
+        por_inimigo(0, E_CANHAO, 5, 1, 1000);
+      } else {
+        por_inimigo(0, E_CANHAO, 4, 0, 1000);
+      }
+      inimigos[0].timer = 100000;
+      usar_chip(caso == 1 ? 17 : 3);
+      for (int q = 0; q < 200; q++) {
+        motor_frame(vazio_bomba);
+        int algum = 0;
+        for (int i = 0; i < 32; i++) if (tiros[i].ativo) algum = 1;
+        if (!algum) break;
+      }
+      int esperado = caso == 1 ? 900 : 940;
+      if (inimigos[0].hp != esperado) ok = 0;
+    }
+    conferir(ok, "bomba da frente na linha de cima explode na borda");
+  }
+
+  /* rodada 2027-01-01 13:04: com AREA DUPLA o jogador
+     avanca pra coluna 4 e o inimigo de tiro que ficou na 3
+     (canhao, aranha, bomba, capacete) atirava pra esquerda,
+     pra longe dele, e nunca acertava. Agora o tiro de
+     inimigo atras vai pra direita; na frente, esquerda de
+     sempre (controle). */
+  {
+    int ok = 1;
+    Entrada vazio_tiro = {0};
+    const int tipos[4] = {E_CANHAO, E_ARANHA, E_BOMBA, E_CAPACETE};
+    const int esperado[4] = {480, 490, 474, 478};
+    for (int caso = 0; caso < 5; caso++) {
+      base_borda();
+      area_extra = 2; area_timer = 600;
+      j_col = caso < 4 ? 4 : 1; j_lin = 1;
+      j_x = centro_x(j_col); j_y = centro_y(1);
+      por_inimigo(0, caso < 4 ? tipos[caso] : E_CANHAO,
+                  caso < 4 ? 3 : 5, 1, 1000);
+      inimigos[0].timer = 1;
+      if (caso == 3) inimigos[0].estado = 1; /* capacete aberto */
+      for (int q = 0; q < 80; q++) motor_frame(vazio_tiro);
+      if (j_hp != (caso < 4 ? esperado[caso] : 480)) ok = 0;
+      if (caso == 1 && j_lento <= 0) ok = 0;
+    }
+    conferir(ok, "tiro de inimigo atras do jogador vai pra direita");
+  }
+
+  /* rodada 2027-01-01 14:04: congelar o capacete FECHADO
+     so ajudava ele (dano bloqueado e timer de abrir pausado,
+     invulneravel por mais tempo). Agora o efeito bloqueado
+     nao pega no fechado -- chips de gelo, especial do
+     Nuscas e ESTACA --, aberto congela normal e os outros
+     inimigos tambem (controles). */
+  {
+    int ok = 1;
+    Entrada vazio_gelo = {0};
+    const int chips_gelo[5] = {7, 21, 26, 37, 44};
+    for (int k = 0; k < 5; k++) {
+      base_borda();
+      por_inimigo(0, E_CAPACETE, 4, 1, 1000);
+      inimigos[0].timer = 10; /* fechado (estado 0) */
+      por_inimigo(1, E_CANHAO, 5, 1, 1000);
+      inimigos[1].timer = 100000;
+      usar_chip(chips_gelo[k]);
+      if (inimigos[0].congela != 0 || inimigos[0].hp != 1000 ||
+          inimigos[1].congela <= 0) ok = 0;
+    }
+    /* fechado abre no tempo normal depois da NEVASCA */
+    base_borda();
+    por_inimigo(0, E_CAPACETE, 4, 1, 1000);
+    inimigos[0].timer = 10;
+    usar_chip(26);
+    for (int q = 0; q < 30; q++) motor_frame(vazio_gelo);
+    if (inimigos[0].estado != 1) ok = 0;
+    /* aberto congela e leva o dano (controle) */
+    base_borda();
+    por_inimigo(0, E_CAPACETE, 4, 1, 1000);
+    inimigos[0].estado = 1;
+    usar_chip(26);
+    if (inimigos[0].congela != 230 || inimigos[0].hp != 930) ok = 0;
+    /* especial do Nuscas no fechado */
+    base_borda();
+    jogador = 2; especial_medidor = 100;
+    por_inimigo(0, E_CAPACETE, 4, 1, 1000);
+    usar_especial();
+    if (inimigos[0].congela != 0 || inimigos[0].hp != 1000) ok = 0;
+    /* ESTACA DE GELO (tiro) no fechado da linha */
+    base_borda();
+    por_inimigo(0, E_CAPACETE, 4, 1, 1000);
+    inimigos[0].timer = 100000;
+    usar_chip(25);
+    for (int q = 0; q < 60; q++) motor_frame(vazio_gelo);
+    if (inimigos[0].congela != 0 || inimigos[0].hp != 1000) ok = 0;
+    conferir(ok, "gelo nao congela capacete fechado, aberto sim");
+  }
+
+  /* rodada 2027-01-01 15:04: a NUVEM TOXICA envenenava a
+     SOMBRA e o capacete FECHADO e o tick do veneno ignorava
+     as duas defesas, embora o dano direto do mesmo chip
+     respeite (sombra so cai pra espada/garra; so QUEBRA
+     TOTAL anuncia ignorar capacete). Agora veneno bloqueado
+     nao pega; envenenado aberto que fecha nao leva tick
+     enquanto fechado e volta a levar ao abrir; canhao
+     envenena normal (controle). */
+  {
+    int ok = 1;
+    Entrada vazio_veneno = {0};
+    const int bloqueados[2] = {E_SOMBRA, E_CAPACETE};
+    for (int k = 0; k < 2; k++) {
+      base_borda();
+      por_inimigo(0, bloqueados[k], 4, 1, 1000);
+      inimigos[0].timer = 100000; /* fechado (estado 0) */
+      usar_chip(34);
+      if (inimigos[0].veneno != 0 || inimigos[0].hp != 1000)
+        ok = 0;
+      for (int q = 0; q < 400; q++) motor_frame(vazio_veneno);
+      if (inimigos[0].hp != 1000) ok = 0;
+    }
+    /* controle: canhao leva direto 30 + tick 8 */
+    base_borda();
+    por_inimigo(0, E_CANHAO, 4, 1, 1000);
+    inimigos[0].timer = 100000;
+    usar_chip(34);
+    for (int q = 0; q < 50; q++) motor_frame(vazio_veneno);
+    if (inimigos[0].veneno <= 0 || inimigos[0].hp != 962) ok = 0;
+    /* aberto envenena; fechando, tick nao passa; abrindo, volta */
+    base_borda();
+    por_inimigo(0, E_CAPACETE, 4, 1, 1000);
+    inimigos[0].timer = 100000; inimigos[0].estado = 1;
+    usar_chip(34);
+    if (inimigos[0].veneno != 360 || inimigos[0].hp != 970) ok = 0;
+    inimigos[0].estado = 0;
+    for (int q = 0; q < 100; q++) motor_frame(vazio_veneno);
+    if (inimigos[0].hp != 970) ok = 0;
+    inimigos[0].estado = 1;
+    for (int q = 0; q < 50; q++) motor_frame(vazio_veneno);
+    if (inimigos[0].hp >= 970) ok = 0;
+    conferir(ok, "veneno nao pega em sombra/capacete fechado");
+  }
+
+  /* rodada 2027-01-01 16:04: os chips de gelo a distancia
+     congelavam a SOMBRA mesmo com o dano bloqueado (sombra
+     so cai pra espada/garra; veneno ja corrigido igual).
+     Agora gelo nao pega na sombra -- chips, especial do
+     Nuscas e ESTACA --, o timer dela corre normal e canhao
+     e capacete aberto congelam normal (controles). */
+  {
+    int ok = 1;
+    Entrada vazio_gelo_sombra = {0};
+    const int chips_gelo_sombra[5] = {7, 21, 26, 37, 44};
+    for (int k = 0; k < 5; k++) {
+      base_borda();
+      por_inimigo(0, E_SOMBRA, 4, 1, 1000);
+      inimigos[0].timer = 100000;
+      por_inimigo(1, E_CANHAO, 5, 1, 1000);
+      inimigos[1].timer = 100000;
+      usar_chip(chips_gelo_sombra[k]);
+      if (inimigos[0].congela != 0 || inimigos[0].hp != 1000 ||
+          inimigos[1].congela <= 0) ok = 0;
+    }
+    /* timer da sombra corre normal depois da NEVASCA */
+    base_borda();
+    por_inimigo(0, E_SOMBRA, 4, 1, 1000);
+    inimigos[0].timer = 10;
+    usar_chip(26);
+    for (int q = 0; q < 30; q++) motor_frame(vazio_gelo_sombra);
+    if (inimigos[0].timer == 10) ok = 0;
+    /* especial do Nuscas na sombra */
+    base_borda();
+    jogador = 2; especial_medidor = 100;
+    por_inimigo(0, E_SOMBRA, 4, 1, 1000);
+    usar_especial();
+    if (inimigos[0].congela != 0 || inimigos[0].hp != 1000) ok = 0;
+    /* ESTACA DE GELO (tiro) na sombra da linha */
+    base_borda();
+    por_inimigo(0, E_SOMBRA, 4, 1, 1000);
+    inimigos[0].timer = 100000;
+    usar_chip(25);
+    for (int q = 0; q < 60; q++) motor_frame(vazio_gelo_sombra);
+    if (inimigos[0].congela != 0 || inimigos[0].hp != 1000) ok = 0;
+    /* controle: capacete aberto congela e leva o dano */
+    base_borda();
+    por_inimigo(0, E_CAPACETE, 4, 1, 1000);
+    inimigos[0].estado = 1;
+    usar_chip(26);
+    if (inimigos[0].congela != 230 || inimigos[0].hp != 930) ok = 0;
+    conferir(ok, "gelo nao congela a sombra, outros sim");
+  }
+
+  /* rodada 2027-01-01 17:04: VENTO CORTE e FURACAO sao a
+     distancia: o dano era bloqueado na SOMBRA e no capacete
+     FECHADO, mas o empurrao/puxao acontecia mesmo assim.
+     Agora quem bloqueou nao se move; canhao e capacete
+     aberto movem e levam o dano (controles). */
+  {
+    int ok = 1;
+    base_borda();
+    por_inimigo(0, E_SOMBRA, 3, 1, 1000);
+    usar_chip(32);
+    if (inimigos[0].col != 3 || inimigos[0].hp != 1000) ok = 0;
+    base_borda();
+    por_inimigo(0, E_CAPACETE, 3, 1, 1000); /* estado 0: fechado */
+    usar_chip(32);
+    if (inimigos[0].col != 3 || inimigos[0].hp != 1000) ok = 0;
+    base_borda();
+    por_inimigo(0, E_CANHAO, 3, 1, 1000);
+    usar_chip(32);
+    if (inimigos[0].col != 4 || inimigos[0].hp != 940) ok = 0;
+    base_borda();
+    por_inimigo(0, E_SOMBRA, 5, 1, 1000);
+    usar_chip(33);
+    if (inimigos[0].col != 5 || inimigos[0].hp != 1000) ok = 0;
+    base_borda();
+    por_inimigo(0, E_CAPACETE, 5, 1, 1000);
+    usar_chip(33);
+    if (inimigos[0].col != 5 || inimigos[0].hp != 1000) ok = 0;
+    base_borda();
+    por_inimigo(0, E_CAPACETE, 5, 1, 1000);
+    inimigos[0].estado = 1; /* aberto */
+    usar_chip(33);
+    if (inimigos[0].col >= 5 || inimigos[0].hp != 920) ok = 0;
+    conferir(ok, "vento/furacao nao movem quem bloqueou o dano");
+  }
+
+  /* rodada 2027-01-01 18:04: especial do Mushi arremessava
+     o capacete FECHADO pra frente do jogador mesmo com o
+     dano bloqueado. Agora quem bloqueou nao se move;
+     capacete aberto, sombra (corpo a corpo) e canhao
+     arremessam e levam os 150 (controles). */
+  {
+    int ok = 1;
+    base_borda(); jogador = 4; especial_medidor = 100;
+    por_inimigo(0, E_CAPACETE, 4, 1, 1000); /* fechado */
+    usar_especial();
+    if (inimigos[0].col != 4 || inimigos[0].hp != 1000) ok = 0;
+    base_borda(); jogador = 4; especial_medidor = 100;
+    por_inimigo(0, E_CAPACETE, 4, 1, 1000);
+    inimigos[0].estado = 1; /* aberto */
+    usar_especial();
+    if (inimigos[0].col != 2 || inimigos[0].hp != 850) ok = 0;
+    base_borda(); jogador = 4; especial_medidor = 100;
+    por_inimigo(0, E_SOMBRA, 4, 1, 1000);
+    usar_especial();
+    if (inimigos[0].col != 2 || inimigos[0].hp != 850) ok = 0;
+    base_borda(); jogador = 4; especial_medidor = 100;
+    por_inimigo(0, E_CANHAO, 4, 1, 1000);
+    usar_especial();
+    if (inimigos[0].col != 2 || inimigos[0].hp != 850) ok = 0;
+    conferir(ok, "mushi nao arremessa quem bloqueou o dano");
+  }
+
+  /* rodada 2027-01-01 19:04: a Tela de Chips nao tinha
+     volta -- abrir sem querer obrigava a confirmar e trocar
+     a fila que ja tinha, sem aviso. Agora B/SELECT volta
+     mantendo fila e barra, o X reabre a mesma mao guardada
+     (sem sortear de novo), voltar vence A/START simultaneo
+     e confirmar continua trocando a fila (controle). */
+  {
+    int ok = 1;
+    Entrada a_c = {0}, b_c = {0}, x_c = {0}, ba_c = {0};
+    Entrada dir_c = {0}, vazio_c = {0};
+    a_c.a = 1; b_c.b = 1; x_c.x = 1; ba_c.b = 1; ba_c.a = 1;
+    dir_c.dir = 1;
+    base_borda(); fila_n = 2; custom_medidor = 720;
+    memset(&ant, 0, sizeof ant);
+    motor_frame(x_c); motor_frame(vazio_c);
+    int mao_guardada[5];
+    for (int i = 0; i < 5; i++) mao_guardada[i] = mao_chip[i];
+    motor_frame(a_c); motor_frame(vazio_c); /* marca o 1o */
+    motor_frame(dir_c); motor_frame(vazio_c); /* cursor 1 */
+    motor_frame(b_c); motor_frame(vazio_c); /* volta */
+    if (estado != T_LUTA || fila_n != 2 || fila_chips[0] != 4 ||
+        fila_chips[1] != 1 || custom_medidor != 720) ok = 0;
+    motor_frame(x_c); motor_frame(vazio_c); /* reabre igual */
+    if (estado != T_CUSTOM || !mao_sel[0] || mao_cursor != 1)
+      ok = 0;
+    for (int i = 0; i < 5; i++)
+      if (mao_chip[i] != mao_guardada[i]) ok = 0;
+    memset(&ant, 0, sizeof ant);
+    motor_frame(ba_c); motor_frame(vazio_c); /* voltar vence */
+    if (estado != T_LUTA || !mao_sel[0] || fila_n != 2) ok = 0;
+    base_borda(); fila_n = 2;
+    mao_chip[0] = 5; mao_sel[0] = 1;
+    mao_sel[1] = mao_sel[2] = mao_sel[3] = mao_sel[4] = 0;
+    estado = T_CUSTOM; confirmar_custom(); /* controle */
+    if (estado != T_LUTA || fila_n != 1 || fila_chips[0] != 5 ||
+        custom_medidor != 0) ok = 0;
+    custom_medidor = 720; memset(&ant, 0, sizeof ant);
+    motor_frame(x_c); motor_frame(vazio_c); /* mao nova */
+    if (estado != T_CUSTOM || mao_sel[0] || mao_cursor != 0)
+      ok = 0;
+    conferir(ok, "custom volta com B e reabre a mesma mao");
+  }
+
+  /* rodada 2027-01-01 20:04: o FANTASMA ALIADO era o unico
+     chip de dano em todos com a flag de lamina, entao o dano
+     inicial acertava a SOMBRA a distancia (ele atira por
+     voce; os tiros guiados dele respeitam a defesa).
+     Sombra e capacete fechado intactos, fantasma normal
+     leva os 60, aliado invocado; espada acerta (controle). */
+  {
+    int ok = 1;
+    base_borda();
+    por_inimigo(0, E_SOMBRA, 5, 1, 1000);
+    por_inimigo(1, E_FANTASMA, 4, 0, 1000);
+    por_inimigo(2, E_CAPACETE, 4, 2, 1000); /* fechado */
+    usar_chip(39);
+    if (inimigos[0].hp != 1000 || inimigos[1].hp != 940 ||
+        inimigos[2].hp != 1000 || aliado_tipo != 1 ||
+        aliado_timer != 600) ok = 0;
+    base_borda();
+    por_inimigo(0, E_SOMBRA, 2, 1, 1000);
+    usar_chip(1); /* ESPADA LARGA: controle */
+    if (inimigos[0].hp != 920) ok = 0;
+    conferir(ok, "fantasma aliado nao acerta a sombra a distancia");
   }
 
   printf(falhas ? "TESTE INTERNO: %d FALHAS\n" : "TESTE INTERNO OK\n", falhas);

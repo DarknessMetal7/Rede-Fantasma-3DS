@@ -1,10 +1,15 @@
 # Rede Fantasma — Caçador de Virus (3DS)
 
-**Versão 3.2.0** — junta o **Continuar** (checkpoint da próxima fase no
+**Versão 3.2.1** — correções locais de 2027-01-01 sobre a 3.2.0
+(teto de pontuação, avisos com ganho real, especiais Piu/Batuta,
+salvar ao fechar pelo HOME, fragmento de HP, painel rachado,
+MINA OCULTA, ESPELHO × BARREIRA), mantendo o **Continuar**
+(checkpoint da próxima fase no menu do título) e a abertura da
+desenvolvedora **Team Darkness Metal** ("Apresenta" e depois a
+logo completa com som, na tela de cima, sem pular). Verde/host
+não é aparelho: falta testar no 3DS real.
 
-> **Som da logo (2026-12-29):** a logo Team Darkness Metal entra com fade-in suave, zoom sutil centrado sem cortar, leve pulso de brilho e fade-out; junto dela toca o riff de guitarra metal oficial aprovado pelo Guigo, embutido em 22050 Hz e volume seguro; pular a logo corta o som, a BGM só começa depois e falha de áudio nunca impede o app de abrir. No teste em aparelho, confira efeito e som na logo, corte ao pular/HOME e BGM sem sobreposição.
-menu do título) e a abertura com o logo da desenvolvedora **Team
-Darkness Metal** (tela de cima cheia por ~2,4 s, qualquer botão pula).
+> **Som da logo (2026-12-29):** a logo Team Darkness Metal entra com fade-in suave, zoom sutil centrado sem cortar, leve pulso de brilho e fade-out; junto dela toca o riff de guitarra metal oficial aprovado pelo Guigo, embutido em 22050 Hz e volume seguro; a introdução da desenvolvedora não é pulável (botão/toque é consumido), a BGM só começa depois dela e falha de áudio nunca impede o app de abrir. No teste em aparelho, confira efeito e som na logo, corte ao fechar pelo HOME e BGM sem sobreposição.
 Para testar esta versão: **desinstale o `.cia` antigo e instale o
 novo** (nunca por cima).
 
@@ -37,6 +42,8 @@ outro homebrew.
   lava, gelo que escorrega e **roubo de área** roubando uma coluna.
 - **Medidor de chips + Tela de Chips**: quando a barra enche, aperte **X** e escolha
   chips pela regra clássica — mesmo código, mesmo chip ou código `*`.
+  **START** troca a fila pelos escolhidos; **B** volta sem trocar a
+  fila nem gastar a barra, e o **X** reabre a mesma mão guardada.
   São **48 chips** no catálogo (12 já vêm na pasta e 36 são comprados ou
   achados em batalha), inspirados nas ideias de toda a série Battle
   Network, com nomes, arte e textos 100% nossos: canhões (duplo, pesado),
@@ -127,7 +134,7 @@ entradas simuladas — incluindo save antigo, loja, compra e chip novo em
 uso — e `tools/teste_interno.c`, que confere moedas, bônus, os 48 chips,
 os inimigos e cenários novos direto no motor), compila o `.3dsx`/`.smdh`
 com devkitARM e gera o `.cia`
-com bannertool/makerom (`.cia` 3.2.0). Arte do banner/ícone e som do banner
+com bannertool/makerom (`.cia` 3.2.1). Arte do banner/ícone e som do banner
 são gerados por `tools/gerar_arte.py` e já vão prontos no repositório; o
 logo da abertura vai embutido no atlas `gfx/sprites.t3s` (só
 `gfx/logo_team.png`, índice 0), sem romfs.

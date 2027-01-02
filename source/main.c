@@ -20,7 +20,7 @@
  * (2026-12-20); a 3.2.0 junta o Continuar (2026-12-28, antes
  * marcador dev-2026-12-28) e o logo Team Darkness Metal na
  * abertura. O makerom do workflow acompanha (-major 3 -minor 2). */
-#define RF_VERSAO "3.2.0"
+#define RF_VERSAO "3.2.1"
 
 static C3D_RenderTarget *topT, *botT;
 static C2D_TextBuf buf;
@@ -404,6 +404,7 @@ int main(void) {
    * depois o encerramento_limpo no log (se travar na
    * limpeza, a proxima abertura acusa sessao aberta). */
   logJogo("INFO", "saida_loop", "aptMainLoop falso (HOME/fechar)");
+  motor_encerrar(); /* guarda moedas/recorde da fase atual */
   encerrar_tudo();
   logJogoEncerrar("home_ou_fechar");
   return 0;

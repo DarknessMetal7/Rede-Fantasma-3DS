@@ -17,6 +17,7 @@ typedef struct {
   int start, select;           /* pausa / voltar */
 } Entrada;
 int motor_iniciar(const char *dir); /* dir: pasta do save (ou NULL) */
+void motor_encerrar(void); /* HOME/fechar: guarda moedas/recorde */
 void motor_frame(Entrada in);
 uint32_t *motor_fb(void);
 const char *motor_status(void);     /* texto da tela de baixo */
